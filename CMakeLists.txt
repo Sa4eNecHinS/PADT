@@ -32,3 +32,13 @@ target_compile_options(padt PRIVATE
     -Wextra
     -Wpedantic
 )
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(activity_tracker_test
+        tests/activity_tracker.cpp
+        src/activity/activity_tracker.cpp
+    )
+    target_include_directories(activity_tracker_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    add_test(NAME activity_tracker COMMAND activity_tracker_test)
+endif()

@@ -1,5 +1,15 @@
 #include "wm/hyprland/hyprland.hpp"
 
+namespace {
+
+// Socket events omit the prefix used by j/activewindow.
+std::string window_address(std::string_view address)
+{
+    return address.starts_with("0x") ? std::string(address) : "0x" + std::string(address);
+}
+
+}
+
 std::optional<ActivityUpdate> parse_hyprland_activity(std::string_view event)
 {
     const auto delimiter = event.find(">>");
@@ -37,7 +47,7 @@ std::optional<ActivityUpdate> parse_hyprland_activity(std::string_view event)
 
         ActivityUpdate update { };
         update.kind = UpdateKind::window_title_changed;
-        update.window_address = data.substr(0, separator);
+        update.window_address = window_address(data.substr(0, separator));
         update.title = data.substr(separator + 1);
         return update;
     }
@@ -49,7 +59,7 @@ std::optional<ActivityUpdate> parse_hyprland_activity(std::string_view event)
 
         ActivityUpdate update { };
         update.kind = UpdateKind::window_title_invalidated;
-        update.window_address = data;
+        update.window_address = window_address(data);
         return update;
     }
 

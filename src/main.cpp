@@ -1,9 +1,11 @@
 #include "activity/activity.hpp"
+#include "activity/activity_tracker.hpp"
 #include "tmux/tmux_context.hpp"
 #include "tmux/tmux_event.hpp"
 #include "wm/wm_ipc.hpp"
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
@@ -13,6 +15,7 @@
 #include <poll.h>
 #include <string>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -60,6 +63,53 @@ void print_tmux_context(const std::optional<TmuxContext>& context)
               << " client_pid=" << context->client_pid << " tty=" << context->client_tty << '\n';
 }
 
+void print_completed(const std::optional<Activity>& activity)
+{
+    if (!activity) {
+        return;
+    }
+    using namespace std::chrono;
+    const auto& context = activity->context;
+    const auto start = floor<milliseconds>(activity->start_time);
+    const auto end = floor<milliseconds>(activity->end_time);
+    std::cout << "[activity] start=" << start << "Z end=" << end << "Z duration=" << end - start
+              << " window=" << context.window_address << " app=" << std::quoted(context.app);
+    if (context.tmux_session) {
+        std::cout << " session=" << std::quoted(*context.tmux_session)
+                  << " pane=" << context.tmux_pane.value_or("")
+                  << " sub_app=" << std::quoted(context.sub_app.value_or(""))
+                  << " cwd=" << std::quoted(context.cwd.value_or(""));
+    }
+    std::cout << " title=" << std::quoted(context.title.value_or("")) << '\n';
+}
+
+void observe_activity(ActivityTracker& tracker, const std::optional<DesktopState>& desktop,
+    const TmuxContextReader& tmux, Timestamp at)
+{
+    if (!desktop || !desktop->address || desktop->address->empty()) {
+        print_completed(tracker.finish(at));
+        return;
+    }
+
+    ActivityContext context;
+    context.window_address = *desktop->address;
+    context.pid = desktop->pid;
+    context.app = desktop->app.value_or("");
+    context.title = desktop->title;
+
+    auto resolution = ContextResolution::Unavailable;
+    if (tmux.pending()) {
+        resolution = ContextResolution::Pending;
+    } else if (const auto& client = tmux.context()) {
+        resolution = ContextResolution::Resolved;
+        context.sub_app = client->command;
+        context.cwd = client->cwd;
+        context.tmux_session = client->session;
+        context.tmux_pane = client->pane_id;
+    }
+    print_completed(tracker.observe(std::move(context), resolution, at));
+}
+
 }
 
 int main()
@@ -73,6 +123,8 @@ try {
     TmuxEventReader tmux_event(path);
     TmuxContextReader tmux;
     tmux.set_desktop(wm.desktop_state());
+    ActivityTracker tracker;
+    observe_activity(tracker, wm.desktop_state(), tmux, std::chrono::system_clock::now());
     std::cout << "[tmux] listening on " << path << std::endl;
 
     std::vector<pollfd> fds;
@@ -92,6 +144,7 @@ try {
             return EXIT_FAILURE;
         }
 
+        const auto observed_at = std::chrono::system_clock::now();
         if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             std::cerr << "Lost tmux listening socket\n";
             return EXIT_FAILURE;
@@ -121,6 +174,7 @@ try {
         // POLLERR - an error has occurred on the device or stream
         if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
             const auto result = wm.read_available();
+            focus_changed |= result.active_title_invalidated;
 
             for (const ActivityUpdate& update : result.updates) {
                 if (update.kind == UpdateKind::active_window_address_changed) {
@@ -156,9 +210,11 @@ try {
         if (!accepting && tmux.process(fds[2].revents)) {
             print_tmux_context(tmux.context());
         }
+        observe_activity(tracker, wm.desktop_state(), tmux, observed_at);
         std::cout.flush();
     }
 
+    print_completed(tracker.finish(std::chrono::system_clock::now()));
     return EXIT_SUCCESS;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

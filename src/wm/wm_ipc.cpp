@@ -109,6 +109,15 @@ WMReadResult WMIPC::read_available()
             break;
         }
         if (auto update = parse_activity(kind_, remaining.substr(0, newline))) {
+            if (desktop_state_ && desktop_state_->address && update->window_address
+                && *desktop_state_->address == *update->window_address) {
+                if (update->kind == UpdateKind::window_title_changed) {
+                    desktop_state_->title = update->title;
+                    result.active_title_invalidated = false;
+                } else if (update->kind == UpdateKind::window_title_invalidated) {
+                    result.active_title_invalidated = true;
+                }
+            }
             result.updates.push_back(std::move(*update));
         }
         remaining.remove_prefix(newline + 1);

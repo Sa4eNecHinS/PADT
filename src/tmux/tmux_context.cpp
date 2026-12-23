@@ -82,15 +82,23 @@ TmuxContextReader::~TmuxContextReader()
     }
 }
 
+bool TmuxContextReader::pending() const noexcept
+{
+    return generation_ != query_generation_ || child_ != -1
+        || deadline_ != Clock::time_point::max() || focus_deadline_.has_value();
+}
+
 int TmuxContextReader::poll_timeout() const
 {
     if (child_ == -1 && generation_ != query_generation_) {
         return 0;
     }
-    if (deadline_ == Clock::time_point::max()) {
+    const auto wakeup = deadline_ == Clock::time_point::max() && focus_deadline_
+        ? *focus_deadline_ : deadline_;
+    if (wakeup == Clock::time_point::max()) {
         return -1;
     }
-    const auto remaining = deadline_ - Clock::now();
+    const auto remaining = wakeup - Clock::now();
     if (remaining <= Clock::duration::zero()) {
         return 0;
     }
@@ -157,6 +165,9 @@ bool TmuxContextReader::set_desktop(const std::optional<DesktopState>& desktop)
     const pid_t pid = desktop ? desktop->pid.value_or(0) : 0;
     const auto address = desktop ? desktop->address.value_or("") : "";
     ++generation_;
+    // The WM and terminal report focus independently. Allow a late focus hook
+    // to resolve the new window before committing a desktop-only interval.
+    focus_deadline_ = Clock::now() + std::chrono::milliseconds(500);
     if (pid == window_pid_ && address == window_address_) {
         return false;
     }
@@ -203,6 +214,10 @@ void TmuxContextReader::schedule_launch_retry()
 
 bool TmuxContextReader::process(short revents)
 {
+    if (focus_deadline_ && Clock::now() >= *focus_deadline_) {
+        // Expiry settles an unavailable result; it never starts another query.
+        focus_deadline_.reset();
+    }
     bool changed = false;
     if (child_ != -1) {
         const bool expired = Clock::now() >= deadline_;
@@ -240,6 +255,9 @@ bool TmuxContextReader::process(short revents)
             }
             changed = context_ != next;
             context_ = std::move(next);
+            if (context_ || !success || output_.empty()) {
+                focus_deadline_.reset();
+            }
             schedule_launch_retry();
         }
     }
@@ -247,10 +265,12 @@ bool TmuxContextReader::process(short revents)
         query_generation_ = generation_;
         if (window_pid_ <= 1 || window_address_.empty()) {
             launch_retries_.clear();
+            focus_deadline_.reset();
             return changed;
         }
         if (!start_query()) {
             deadline_ = Clock::time_point::max();
+            focus_deadline_.reset();
             launch_retries_.clear();
             context_.reset();
             return true;

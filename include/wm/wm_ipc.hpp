@@ -10,6 +10,7 @@
 struct WMReadResult {
     std::vector<ActivityUpdate> updates;
     bool disconnected = false;
+    bool active_title_invalidated = false;
 };
 
 class WMIPC {

@@ -37,6 +37,7 @@ private:
     std::uint64_t query_generation_ = 0;
     std::map<std::string, unsigned> launch_retries_;
     Clock::time_point deadline_ = Clock::time_point::max();
+    std::optional<Clock::time_point> focus_deadline_;
     std::optional<TmuxContext> context_;
 
     bool start_query();
@@ -52,6 +53,7 @@ public:
 
     int fd() const noexcept { return fd_; }
     int poll_timeout() const;
+    bool pending() const noexcept;
     const std::optional<TmuxContext>& context() const noexcept { return context_; }
 
     // Drop the previous association immediately, even for same-PID windows.
