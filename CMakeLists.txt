@@ -16,6 +16,7 @@ add_executable(padt
     src/wm/hyprland/desktop_state.cpp
     src/wm/hyprland/activity.cpp
     src/activity/activity_tracker.cpp
+    src/tmux/tmux_context.cpp
     src/tmux/tmux_event.cpp
 )
 

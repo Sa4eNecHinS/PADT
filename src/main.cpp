@@ -1,28 +1,62 @@
 #include "activity/activity.hpp"
+#include "tmux/tmux_context.hpp"
 #include "tmux/tmux_event.hpp"
 #include "wm/wm_ipc.hpp"
 
 #include <cerrno>
+#include <csignal>
 #include <cstdlib>
 #include <exception>
+#include <iomanip>
 #include <iostream>
+#include <optional>
 #include <poll.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
 
+namespace {
+
+volatile std::sig_atomic_t stopping = 0;
+
+void request_stop(int)
+{
+    stopping = 1;
+}
+
+void print_tmux_context(const std::optional<TmuxContext>& context)
+{
+    if (!context) {
+        std::cout << "[tmux] no active client or context unavailable\n";
+        return;
+    }
+    std::cout << "[tmux] session=" << std::quoted(context->session)
+              << " pane=" << context->pane_id
+              << " command=" << std::quoted(context->command)
+              << " cwd=" << std::quoted(context->cwd) << '\n';
+}
+
+}
+
 int main()
 try {
+    // Unwind normally on Ctrl+C so the listener removes its socket file.
+    std::signal(SIGINT, request_stop);
+    std::signal(SIGTERM, request_stop);
     WMIPC wm;
     std::string path = "/tmp/padt-tmux-" + std::to_string(::getuid()) + ".sock";
 
     TmuxEventReader tmux_event(path);
+    TmuxContextReader tmux;
+    std::cout << "[tmux] listening on " << path << std::endl;
 
     std::vector<pollfd> fds;
-    while (true) {
-        fds = { { wm.fd(), POLLIN, 0 }, { tmux_event.fd(), POLLIN, 0 } };
+    while (!stopping) {
+        fds = { { wm.fd(), POLLIN, 0 }, { tmux_event.fd(), POLLIN, 0 },
+            { tmux.fd(), POLLIN, 0 } };
+        const auto first_client = fds.size();
         tmux_event.append_client_fds(fds);
-        int ready = ::poll(fds.data(), fds.size(), -1);
+        int ready = ::poll(fds.data(), fds.size(), tmux.poll_timeout());
 
         if (ready == -1) {
             if (errno == EINTR) {
@@ -40,15 +74,17 @@ try {
         if (fds[1].revents & POLLIN) {
             tmux_event.accept_available();
         }
-        // i=2, because after socat connected to padt socket (client_socket)
-        // padt get a new fd for reading
-        for (std::size_t i = 2; i < fds.size(); ++i) {
+        bool notified = false;
+        for (std::size_t i = first_client; i < fds.size(); ++i) {
             if (fds[i].revents) {
-                auto count = tmux_event.read_client(fds[i]);
-                for (std::size_t n = 0; n < count; ++n) {
-                    std::cout << "tmux-changed\n";
-                }
+                notified |= tmux_event.read_client(fds[i]) != 0;
             }
+        }
+        if (notified) {
+            std::cout << "[tmux] tmux-changed\n";
+        }
+        if (tmux.process(fds[2].revents, notified)) {
+            print_tmux_context(tmux.context());
         }
 
         const pollfd& pfd = fds.front();
@@ -70,33 +106,28 @@ try {
                 }
 
                 if (update.kind == UpdateKind::active_window_changed) {
-                    std::cout << "update.kind -> active_window_changed\n";
-                    std::cout << "      .app_name -> "
-                              << update.app_name.value_or("no_app") << "\n";
-                    std::cout << "      .title -> "
-                              << update.title.value_or("no_title") << "\n\n";
+                    std::cout << "[desktop] focus app=" << std::quoted(update.app_name.value_or(""))
+                              << " title=" << std::quoted(update.title.value_or("")) << '\n';
                 }
 
                 if (update.kind == UpdateKind::window_title_changed) {
-                    std::cout << "update.kind -> window_title_changed\n";
-                    std::cout << "      .window_address -> "
-                              << update.window_address.value_or("no_window_adress") << "\n";
-                    std::cout << "      .title -> "
-                              << update.title.value_or("no_title") << "\n\n";
+                    std::cout << "[desktop] title window=" << update.window_address.value_or("")
+                              << " title=" << std::quoted(update.title.value_or("")) << '\n';
                 }
             }
 
             if (result.disconnected || (pfd.revents & (POLLHUP | POLLERR))) {
                 std::cerr << "Compositor connection lost\n";
-                break;
+                return EXIT_FAILURE;
             }
             if (focus_changed) {
                 wm.refresh_desktop_state();
             }
         }
+        std::cout.flush();
     }
 
-    return EXIT_FAILURE;
+    return EXIT_SUCCESS;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return EXIT_FAILURE;
