@@ -1,10 +1,11 @@
-#include "hyprland/hypr_socket_sock.hpp"
+#include "wm/hyprland/hyprland.hpp"
 
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <utility>
 
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -31,39 +32,31 @@ struct SocketHandle {
     int fd;
 };
 
-}
-
-std::optional<std::string> request_hyprland_json(const std::string& command)
+int connect_hyprland_socket(const char* name)
 {
     const char* runtime_dir = std::getenv("XDG_RUNTIME_DIR");
     const char* instance_signature = std::getenv("HYPRLAND_INSTANCE_SIGNATURE");
 
     if (!runtime_dir || !*runtime_dir || !instance_signature || !*instance_signature) {
         std::cerr << "XDG_RUNTIME_DIR or HYPRLAND_INSTANCE_SIGNATURE is missing\n";
-        return std::nullopt;
+        return -1;
     }
 
-    if (command.empty()) {
-        std::cerr << "Hyprland command must not be empty\n";
-        return std::nullopt;
-    }
-
-    const std::string socket_path = std::string(runtime_dir) + "/hypr/" + instance_signature + "/.socket.sock";
-    const std::string request = "j/" + command;
+    const std::string socket_path = std::string(runtime_dir) + "/hypr/" + instance_signature + "/" + name;
 
     sockaddr_un socket_address { };
     socket_address.sun_family = AF_UNIX;
 
     if (socket_path.size() >= sizeof(socket_address.sun_path)) {
         std::cerr << "Hyprland socket path is too long\n";
-        return std::nullopt;
+        return -1;
     }
     std::memcpy(socket_address.sun_path, socket_path.c_str(), socket_path.size() + 1);
 
     SocketHandle socket_handle(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
     if (socket_handle.fd == -1) {
         std::perror("socket");
-        return std::nullopt;
+        return -1;
     }
 
     timeval timeout { };
@@ -75,7 +68,7 @@ std::optional<std::string> request_hyprland_json(const std::string& command)
                &timeout, sizeof(timeout))
             == -1) {
         std::perror("setsockopt");
-        return std::nullopt;
+        return -1;
     }
 
     if (::connect(socket_handle.fd,
@@ -83,9 +76,31 @@ std::optional<std::string> request_hyprland_json(const std::string& command)
             sizeof(socket_address))
         == -1) {
         std::perror("connect");
+        return -1;
+    }
+    return std::exchange(socket_handle.fd, -1);
+}
+
+}
+
+int connect_hyprland_events()
+{
+    return connect_hyprland_socket(".socket2.sock");
+}
+
+std::optional<std::string> request_hyprland_json(const std::string& command)
+{
+    if (command.empty()) {
+        std::cerr << "Hyprland command must not be empty\n";
         return std::nullopt;
     }
 
+    SocketHandle socket_handle(connect_hyprland_socket(".socket.sock"));
+    if (socket_handle.fd == -1) {
+        return std::nullopt;
+    }
+
+    const std::string request = "j/" + command;
     std::size_t sent_bytes = 0;
     while (sent_bytes < request.size()) {
         const ssize_t bytes_sent = ::send(

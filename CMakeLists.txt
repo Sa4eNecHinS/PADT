@@ -10,11 +10,11 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_executable(padt
     src/main.cpp
-    src/hyprland/hypr_socket2_sock.cpp
-    src/hyprland/hypr_event.cpp
-    src/hyprland/hypr_socket_sock.cpp
-    src/hyprland/desktop_state.cpp
-    src/activity/activity.cpp
+    src/wm/wm_ipc.cpp
+    src/wm/activity.cpp
+    src/wm/hyprland/ipc.cpp
+    src/wm/hyprland/desktop_state.cpp
+    src/wm/hyprland/activity.cpp
     src/activity/activity_tracker.cpp
     src/tmux/tmux_event.cpp
 )

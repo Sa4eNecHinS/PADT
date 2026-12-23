@@ -1,11 +1,7 @@
 #pragma once
 
-#include "hyprland/hypr_event.hpp"
-
 #include <optional>
 #include <string>
-
-struct HyprEvent;
 
 enum class UpdateKind {
     active_window_changed,
@@ -21,5 +17,3 @@ struct ActivityUpdate {
     std::optional<std::string> app_name;
     std::optional<std::string> title;
 };
-
-std::optional<ActivityUpdate> parse_activity(const HyprEvent& event);

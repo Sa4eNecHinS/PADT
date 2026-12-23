@@ -1,14 +1,16 @@
-#include "activity/activity.hpp"
-#include "hyprland/hypr_event.hpp"
+#include "wm/hyprland/hyprland.hpp"
 
-std::optional<ActivityUpdate> parse_activity(const HyprEvent& event)
+std::optional<ActivityUpdate> parse_hyprland_activity(std::string_view event)
 {
-    const std::string& data = event.event_description;
+    const auto delimiter = event.find(">>");
+    const auto name = event.substr(0, delimiter);
+    const auto data = delimiter == std::string_view::npos
+        ? std::string_view {} : event.substr(delimiter + 2);
 
-    if (event.event_name == "activewindow") {
+    if (name == "activewindow") {
         const std::size_t separator = data.find(',');
 
-        if (separator == std::string::npos) {
+        if (separator == std::string_view::npos) {
             return std::nullopt;
         }
 
@@ -19,17 +21,17 @@ std::optional<ActivityUpdate> parse_activity(const HyprEvent& event)
         return update;
     }
 
-    if (event.event_name == "activewindowv2") {
+    if (name == "activewindowv2") {
         ActivityUpdate update { };
         update.kind = UpdateKind::active_window_address_changed;
         update.window_address = data;
         return update;
     }
 
-    if (event.event_name == "windowtitlev2") {
+    if (name == "windowtitlev2") {
         const std::size_t separator = data.find(',');
 
-        if (separator == std::string::npos || separator == 0) {
+        if (separator == std::string_view::npos || separator == 0) {
             return std::nullopt;
         }
 
@@ -40,7 +42,7 @@ std::optional<ActivityUpdate> parse_activity(const HyprEvent& event)
         return update;
     }
 
-    if (event.event_name == "windowtitle") {
+    if (name == "windowtitle") {
         if (data.empty()) {
             return std::nullopt;
         }
