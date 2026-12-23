@@ -30,6 +30,9 @@ void print_tmux_event(const TmuxEvent& event)
     case TmuxEvent::Kind::changed:
         std::cout << "[tmux] tmux-changed\n";
         return;
+    case TmuxEvent::Kind::focus:
+        std::cout << "[tmux] tmux-changed (focus)\n";
+        return;
     case TmuxEvent::Kind::preexec:
         std::cout << "[zsh] preexec";
         break;
@@ -52,7 +55,9 @@ void print_tmux_context(const std::optional<TmuxContext>& context)
     std::cout << "[tmux] session=" << std::quoted(context->session)
               << " pane=" << context->pane_id
               << " command=" << std::quoted(context->command)
-              << " cwd=" << std::quoted(context->cwd) << '\n';
+              << " cwd=" << std::quoted(context->cwd)
+              << " window=" << context->window_address << " pid=" << context->window_pid
+              << " client_pid=" << context->client_pid << " tty=" << context->client_tty << '\n';
 }
 
 }
@@ -67,6 +72,7 @@ try {
 
     TmuxEventReader tmux_event(path);
     TmuxContextReader tmux;
+    tmux.set_desktop(wm.desktop_state());
     std::cout << "[tmux] listening on " << path << std::endl;
 
     std::vector<pollfd> fds;
@@ -90,21 +96,20 @@ try {
             std::cerr << "Lost tmux listening socket\n";
             return EXIT_FAILURE;
         }
-        if (fds[1].revents & POLLIN) {
+        const bool accepting = fds[1].revents & POLLIN;
+        if (accepting) {
             tmux_event.accept_available();
         }
+        bool focus_changed = false;
         for (std::size_t i = first_client; i < fds.size(); ++i) {
             if (fds[i].revents) {
                 for (const auto& event : tmux_event.read_client(fds[i])) {
                     print_tmux_event(event);
+                    focus_changed |= event.kind == TmuxEvent::Kind::focus;
                     tmux.notify(event);
                 }
             }
         }
-        if (tmux.process(fds[2].revents)) {
-            print_tmux_context(tmux.context());
-        }
-
         const pollfd& pfd = fds.front();
         // POLLNVAL - fd value is invalid
         if (pfd.revents & POLLNVAL) {
@@ -117,13 +122,13 @@ try {
         if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
             const auto result = wm.read_available();
 
-            bool focus_changed = false;
             for (const ActivityUpdate& update : result.updates) {
                 if (update.kind == UpdateKind::active_window_address_changed) {
                     focus_changed = true;
                 }
 
                 if (update.kind == UpdateKind::active_window_changed) {
+                    focus_changed = true;
                     std::cout << "[desktop] focus app=" << std::quoted(update.app_name.value_or(""))
                               << " title=" << std::quoted(update.title.value_or("")) << '\n';
                 }
@@ -138,9 +143,18 @@ try {
                 std::cerr << "Compositor connection lost\n";
                 return EXIT_FAILURE;
             }
-            if (focus_changed) {
-                wm.refresh_desktop_state();
+        }
+        // A terminal focus hook can arrive before the compositor event.
+        if (focus_changed) {
+            wm.refresh_desktop_state();
+            if (tmux.set_desktop(wm.desktop_state())) {
+                print_tmux_context(tmux.context());
             }
+        }
+        // Newly accepted hooks join the next poll. Process their queued messages
+        // before publishing a query that became ready in the same wakeup.
+        if (!accepting && tmux.process(fds[2].revents)) {
+            print_tmux_context(tmux.context());
         }
         std::cout.flush();
     }

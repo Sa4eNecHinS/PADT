@@ -1,11 +1,13 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
 #include <sys/types.h>
 
+struct DesktopState;
 struct TmuxEvent;
 
 struct TmuxContext {
@@ -13,6 +15,10 @@ struct TmuxContext {
     std::string pane_id;
     std::string command;
     std::string cwd;
+    std::string window_address;
+    pid_t window_pid = 0;
+    pid_t client_pid = 0;
+    std::string client_tty;
 
     bool operator==(const TmuxContext&) const = default;
 };
@@ -24,9 +30,13 @@ private:
     int fd_ = -1;
     pid_t child_ = -1;
     std::string output_;
-    bool pending_ = false;
+    pid_t window_pid_ = 0;
+    std::string window_address_;
+    pid_t previous_client_pid_ = 0;
+    std::uint64_t generation_ = 0;
+    std::uint64_t query_generation_ = 0;
     std::map<std::string, unsigned> launch_retries_;
-    Clock::time_point deadline_ = Clock::now(); // Check for an already attached client at startup.
+    Clock::time_point deadline_ = Clock::time_point::max();
     std::optional<TmuxContext> context_;
 
     bool start_query();
@@ -44,6 +54,8 @@ public:
     int poll_timeout() const;
     const std::optional<TmuxContext>& context() const noexcept { return context_; }
 
+    // Drop the previous association immediately, even for same-PID windows.
+    bool set_desktop(const std::optional<DesktopState>& desktop);
     void notify(const TmuxEvent& event);
     // Called after poll(), including timeouts. Returns true on a context change.
     bool process(short revents);

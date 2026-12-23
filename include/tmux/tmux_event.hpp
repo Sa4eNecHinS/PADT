@@ -7,10 +7,10 @@
 #include <vector>
 
 struct TmuxEvent {
-    enum class Kind { changed, preexec, precmd, chpwd };
+    enum class Kind { changed, focus, preexec, precmd, chpwd };
 
     Kind kind;
-    std::string pane_id; // Empty for server-wide tmux-changed notifications.
+    std::string pane_id; // Empty for server-wide tmux notifications.
 };
 
 class TmuxEventReader {

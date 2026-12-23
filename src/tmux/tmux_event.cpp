@@ -22,6 +22,9 @@ std::optional<TmuxEvent> parse_notification(std::string_view line)
     if (line == "tmux-changed") {
         return TmuxEvent { TmuxEvent::Kind::changed, {} };
     }
+    if (line == "tmux-focus") {
+        return TmuxEvent { TmuxEvent::Kind::focus, {} };
+    }
     const auto separator = line.find(' ');
     if (separator == std::string_view::npos || line.size() > max_line) {
         return std::nullopt;

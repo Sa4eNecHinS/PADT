@@ -1,10 +1,12 @@
 #include "tmux/tmux_context.hpp"
 #include "tmux/tmux_event.hpp"
+#include "wm/desktop_state.hpp"
 
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <fcntl.h>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <sys/wait.h>
@@ -13,36 +15,60 @@
 
 namespace {
 
-// A daemon has no target pane. display-message may select a detached session
-// (or the pane PADT started in), so only consider attached clients.
-constexpr char format[] = "#{client_activity}\t#{client_flags}\t#{session_name}\t"
+constexpr char format[] = "#{client_pid}\t#{client_tty}\t#{client_flags}\t#{session_name}\t"
                           "#{pane_id}\t#{pane_current_command}\t#{pane_current_path}";
 
-std::optional<TmuxContext> parse_clients(const std::string& output)
+bool has_ancestor(pid_t client, pid_t window)
+{
+    // The client (not the tmux server or pane shell) descends from the terminal.
+    // Bound the walk in case processes exit or are reparented while reading.
+    for (int depth = 0; client > 1 && depth < 128; ++depth) {
+        std::ifstream status("/proc/" + std::to_string(client) + "/status");
+        std::string line;
+        pid_t parent = 0;
+        while (std::getline(status, line)) {
+            if (line.starts_with("PPid:")) {
+                std::istringstream(line.substr(5)) >> parent;
+                break;
+            }
+        }
+        if (parent == window) {
+            return true;
+        }
+        client = parent;
+    }
+    return false;
+}
+
+std::optional<TmuxContext> parse_clients(const std::string& output,
+    pid_t window_pid, const std::string& window_address)
 {
     std::istringstream clients(output);
     std::optional<TmuxContext> active;
-    std::pair<bool, long long> best {};
     std::string line;
     while (std::getline(clients, line)) {
         std::istringstream fields(line);
-        long long activity;
         std::string flags;
         TmuxContext context;
-        if (!(fields >> activity) || fields.get() != '\t'
+        if (!(fields >> context.client_pid) || fields.get() != '\t'
+            || !std::getline(fields, context.client_tty, '\t')
             || !std::getline(fields, flags, '\t')
+            || ("," + flags + ",").find(",focused,") == std::string::npos
+            || !has_ancestor(context.client_pid, window_pid)) {
+            continue;
+        }
+        // Never break a tie by activity or client order, even for a shared pane.
+        if (active || context.client_tty.empty()
             || !std::getline(fields, context.session, '\t')
             || !std::getline(fields, context.pane_id, '\t')
             || !std::getline(fields, context.command, '\t')
             || !std::getline(fields, context.cwd)
             || context.session.empty() || !context.pane_id.starts_with('%')) {
-            continue;
+            return std::nullopt;
         }
-        const std::pair rank { flags.find("focused") != std::string::npos, activity };
-        if (!active || rank > best) {
-            best = rank;
-            active = std::move(context);
-        }
+        context.window_pid = window_pid;
+        context.window_address = window_address;
+        active = std::move(context);
     }
     return active;
 }
@@ -58,6 +84,9 @@ TmuxContextReader::~TmuxContextReader()
 
 int TmuxContextReader::poll_timeout() const
 {
+    if (child_ == -1 && generation_ != query_generation_) {
+        return 0;
+    }
     if (deadline_ == Clock::time_point::max()) {
         return -1;
     }
@@ -123,10 +152,32 @@ bool TmuxContextReader::finish_query(bool cancel)
     return !cancel && pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+bool TmuxContextReader::set_desktop(const std::optional<DesktopState>& desktop)
+{
+    const pid_t pid = desktop ? desktop->pid.value_or(0) : 0;
+    const auto address = desktop ? desktop->address.value_or("") : "";
+    ++generation_;
+    if (pid == window_pid_ && address == window_address_) {
+        return false;
+    }
+    // The compositor can switch addresses before the old PTY reports focus-out.
+    previous_client_pid_ = pid == window_pid_ && context_ ? context_->client_pid : 0;
+    window_pid_ = pid;
+    window_address_ = address;
+    launch_retries_.clear();
+    const bool changed = context_.has_value();
+    context_.reset();
+    if (child_ != -1) {
+        finish_query(true);
+    }
+    deadline_ = Clock::time_point::max();
+    return changed;
+}
+
 void TmuxContextReader::notify(const TmuxEvent& event)
 {
     // Coalesce bursts, but don't lose a change arriving during a query.
-    pending_ = true;
+    ++generation_;
     if (event.kind == TmuxEvent::Kind::preexec) {
         launch_retries_[event.pane_id] = 0;
     } else if (event.kind == TmuxEvent::Kind::precmd) {
@@ -175,19 +226,29 @@ bool TmuxContextReader::process(short revents)
         if (child_ != -1) {
             return false;
         }
-        if (!success) {
-            std::cerr << "[tmux] context query " << (expired ? "timed out" : "failed") << '\n';
-        }
-        auto next = success ? parse_clients(output_) : std::nullopt;
-        changed = context_ != next;
-        context_ = std::move(next);
         deadline_ = Clock::time_point::max();
-        if (!pending_) {
+        // A notification may have arrived after list-clients took its snapshot.
+        if (query_generation_ == generation_) {
+            if (!success) {
+                std::cerr << "[tmux] context query " << (expired ? "timed out" : "failed") << '\n';
+            }
+            auto next = success ? parse_clients(output_, window_pid_, window_address_) : std::nullopt;
+            if (next && next->client_pid == previous_client_pid_) {
+                next.reset();
+            } else if (next) {
+                previous_client_pid_ = 0;
+            }
+            changed = context_ != next;
+            context_ = std::move(next);
             schedule_launch_retry();
         }
     }
-    if (pending_ || Clock::now() >= deadline_) {
-        pending_ = false;
+    if (query_generation_ != generation_ || Clock::now() >= deadline_) {
+        query_generation_ = generation_;
+        if (window_pid_ <= 1 || window_address_.empty()) {
+            launch_retries_.clear();
+            return changed;
+        }
         if (!start_query()) {
             deadline_ = Clock::time_point::max();
             launch_retries_.clear();
