@@ -7,10 +7,44 @@
 
 #include <cerrno>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <system_error>
 #include <utility>
+
+namespace {
+
+constexpr std::size_t max_line = 32;
+
+std::optional<TmuxEvent> parse_notification(std::string_view line)
+{
+    if (line == "tmux-changed") {
+        return TmuxEvent { TmuxEvent::Kind::changed, {} };
+    }
+    const auto separator = line.find(' ');
+    if (separator == std::string_view::npos || line.size() > max_line) {
+        return std::nullopt;
+    }
+    const auto pane = line.substr(separator + 1);
+    if (pane.size() < 2 || pane.front() != '%'
+        || pane.find_first_not_of("0123456789", 1) != std::string_view::npos) {
+        return std::nullopt;
+    }
+    const auto name = line.substr(0, separator);
+    if (name == "preexec") {
+        return TmuxEvent { TmuxEvent::Kind::preexec, std::string(pane) };
+    }
+    if (name == "precmd") {
+        return TmuxEvent { TmuxEvent::Kind::precmd, std::string(pane) };
+    }
+    if (name == "chpwd") {
+        return TmuxEvent { TmuxEvent::Kind::chpwd, std::string(pane) };
+    }
+    return std::nullopt;
+}
+
+}
 
 TmuxEventReader::TmuxEventReader(std::string socket_path)
     : socket_path_(std::move(socket_path))
@@ -102,11 +136,10 @@ void TmuxEventReader::append_client_fds(std::vector<pollfd>& fds) const
         fds.push_back({ client.first, POLLIN, 0 });
 }
 
-std::size_t TmuxEventReader::read_client(const pollfd& client)
+std::vector<TmuxEvent> TmuxEventReader::read_client(const pollfd& client)
 {
-    constexpr std::string_view message = "tmux-changed";
     auto& line = clients_.at(client.fd);
-    std::size_t notifications = 0;
+    std::vector<TmuxEvent> notifications;
     char buffer[4096];
     ssize_t size;
     do {
@@ -116,10 +149,11 @@ std::size_t TmuxEventReader::read_client(const pollfd& client)
     if (size > 0) {
         for (char c : std::string_view(buffer, static_cast<std::size_t>(size))) {
             if (c == '\n') {
-                if (line == message)
-                    ++notifications;
+                if (auto event = parse_notification(line)) {
+                    notifications.push_back(std::move(*event));
+                }
                 line.clear();
-            } else if (line.size() <= message.size()) {
+            } else if (line.size() <= max_line) {
                 // one extra byte marks an oversized line until the next newline.
                 line.push_back(c);
             }
@@ -128,9 +162,9 @@ std::size_t TmuxEventReader::read_client(const pollfd& client)
     }
     if (size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)
         && !(client.revents & (POLLERR | POLLHUP | POLLNVAL)))
-        return 0;
+        return {};
 
     ::close(client.fd);
     clients_.erase(client.fd);
-    return 0;
+    return {};
 }

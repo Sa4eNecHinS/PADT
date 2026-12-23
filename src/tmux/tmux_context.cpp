@@ -1,4 +1,5 @@
 #include "tmux/tmux_context.hpp"
+#include "tmux/tmux_event.hpp"
 
 #include <cerrno>
 #include <csignal>
@@ -122,10 +123,35 @@ bool TmuxContextReader::finish_query(bool cancel)
     return !cancel && pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-bool TmuxContextReader::process(short revents, bool notified)
+void TmuxContextReader::notify(const TmuxEvent& event)
 {
     // Coalesce bursts, but don't lose a change arriving during a query.
-    pending_ |= notified;
+    pending_ = true;
+    if (event.kind == TmuxEvent::Kind::preexec) {
+        launch_retries_[event.pane_id] = 0;
+    } else if (event.kind == TmuxEvent::Kind::precmd) {
+        launch_retries_.erase(event.pane_id);
+    }
+}
+
+void TmuxContextReader::schedule_launch_retry()
+{
+    // preexec precedes exec; later shell hooks can keep zsh in the foreground.
+    // Only the active pane matters. Never follow a background shell into focus.
+    std::erase_if(launch_retries_, [this](const auto& entry) {
+        return !context_ || context_->command != "zsh"
+            || entry.first != context_->pane_id || entry.second >= 2;
+    });
+    if (launch_retries_.empty()) {
+        return;
+    }
+    auto& retries = launch_retries_.begin()->second;
+    deadline_ = Clock::now() + std::chrono::milliseconds(retries == 0 ? 50 : 125);
+    ++retries;
+}
+
+bool TmuxContextReader::process(short revents)
+{
     bool changed = false;
     if (child_ != -1) {
         const bool expired = Clock::now() >= deadline_;
@@ -155,13 +181,16 @@ bool TmuxContextReader::process(short revents, bool notified)
         auto next = success ? parse_clients(output_) : std::nullopt;
         changed = context_ != next;
         context_ = std::move(next);
-        // cd and foreground process changes need not trigger any tmux hook.
-        deadline_ = context_ ? Clock::now() + std::chrono::seconds(1) : Clock::time_point::max();
+        deadline_ = Clock::time_point::max();
+        if (!pending_) {
+            schedule_launch_retry();
+        }
     }
     if (pending_ || Clock::now() >= deadline_) {
         pending_ = false;
         if (!start_query()) {
             deadline_ = Clock::time_point::max();
+            launch_retries_.clear();
             context_.reset();
             return true;
         }

@@ -24,6 +24,25 @@ void request_stop(int)
     stopping = 1;
 }
 
+void print_tmux_event(const TmuxEvent& event)
+{
+    switch (event.kind) {
+    case TmuxEvent::Kind::changed:
+        std::cout << "[tmux] tmux-changed\n";
+        return;
+    case TmuxEvent::Kind::preexec:
+        std::cout << "[zsh] preexec";
+        break;
+    case TmuxEvent::Kind::precmd:
+        std::cout << "[zsh] precmd";
+        break;
+    case TmuxEvent::Kind::chpwd:
+        std::cout << "[zsh] chpwd";
+        break;
+    }
+    std::cout << " pane=" << event.pane_id << '\n';
+}
+
 void print_tmux_context(const std::optional<TmuxContext>& context)
 {
     if (!context) {
@@ -74,16 +93,15 @@ try {
         if (fds[1].revents & POLLIN) {
             tmux_event.accept_available();
         }
-        bool notified = false;
         for (std::size_t i = first_client; i < fds.size(); ++i) {
             if (fds[i].revents) {
-                notified |= tmux_event.read_client(fds[i]) != 0;
+                for (const auto& event : tmux_event.read_client(fds[i])) {
+                    print_tmux_event(event);
+                    tmux.notify(event);
+                }
             }
         }
-        if (notified) {
-            std::cout << "[tmux] tmux-changed\n";
-        }
-        if (tmux.process(fds[2].revents, notified)) {
+        if (tmux.process(fds[2].revents)) {
             print_tmux_context(tmux.context());
         }
 

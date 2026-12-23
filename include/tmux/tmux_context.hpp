@@ -1,9 +1,12 @@
 #pragma once
 
 #include <chrono>
+#include <map>
 #include <optional>
 #include <string>
 #include <sys/types.h>
+
+struct TmuxEvent;
 
 struct TmuxContext {
     std::string session;
@@ -22,11 +25,13 @@ private:
     pid_t child_ = -1;
     std::string output_;
     bool pending_ = false;
+    std::map<std::string, unsigned> launch_retries_;
     Clock::time_point deadline_ = Clock::now(); // Check for an already attached client at startup.
     std::optional<TmuxContext> context_;
 
     bool start_query();
     bool finish_query(bool cancel);
+    void schedule_launch_retry();
 
 public:
     TmuxContextReader() = default;
@@ -39,6 +44,7 @@ public:
     int poll_timeout() const;
     const std::optional<TmuxContext>& context() const noexcept { return context_; }
 
+    void notify(const TmuxEvent& event);
     // Called after poll(), including timeouts. Returns true on a context change.
-    bool process(short revents, bool notified);
+    bool process(short revents);
 };
