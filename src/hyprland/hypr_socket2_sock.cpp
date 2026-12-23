@@ -1,4 +1,4 @@
-#include "hypr_socket2_sock.hpp"
+#include "hyprland/hypr_socket2_sock.hpp"
 
 #include <sys/socket.h>
 #include <sys/un.h>

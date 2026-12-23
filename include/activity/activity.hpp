@@ -1,6 +1,6 @@
 #pragma once
 
-#include "hypr_event.hpp"
+#include "hyprland/hypr_event.hpp"
 
 #include <optional>
 #include <string>

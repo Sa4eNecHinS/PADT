@@ -1,5 +1,5 @@
-#include "activity.hpp"
-#include "hypr_event.hpp"
+#include "activity/activity.hpp"
+#include "hyprland/hypr_event.hpp"
 
 std::optional<ActivityUpdate> parse_activity(const HyprEvent& event)
 {

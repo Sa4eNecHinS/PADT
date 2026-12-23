@@ -1,22 +1,26 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 struct HyprEvent {
     std::string event_name;
     std::string event_description;
 };
 
-class HyprEventReader {
+struct HyprReadResult {
+    std::vector<HyprEvent> events;
+    bool disconnected = false;
+};
 
+class HyprEventReader {
 private:
     int socket_fd;
     std::string pending;
 
-    std::string read_event();
-
 public:
     explicit HyprEventReader(int socket_fd);
 
-    HyprEvent next_event();
+    int fd() const noexcept { return socket_fd; };
+    HyprReadResult read_available();
 };

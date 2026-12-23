@@ -10,16 +10,21 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_executable(padt
     src/main.cpp
-    src/hypr_socket2_sock.cpp
-    src/hypr_event.cpp
-    src/activity.cpp
-    src/activity_tracker.cpp
-    src/hypr_socket_sock.cpp
+    src/hyprland/hypr_socket2_sock.cpp
+    src/hyprland/hypr_event.cpp
+    src/hyprland/hypr_socket_sock.cpp
+    src/hyprland/desktop_state.cpp
+    src/activity/activity.cpp
+    src/activity/activity_tracker.cpp
+    src/tmux/tmux_event.cpp
 )
 
 target_include_directories(padt PRIVATE
     ${PROJECT_SOURCE_DIR}/include
 )
+
+find_package(nlohmann_json CONFIG REQUIRED)
+target_link_libraries(padt PRIVATE nlohmann_json::nlohmann_json)
 
 target_compile_options(padt PRIVATE
     -Wall

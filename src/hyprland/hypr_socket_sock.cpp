@@ -1,4 +1,4 @@
-#include "hypr_socket_sock.hpp"
+#include "hyprland/hypr_socket_sock.hpp"
 
 #include <cerrno>
 #include <cstdio>
@@ -49,7 +49,6 @@ std::optional<std::string> request_hyprland_json(const std::string& command)
     }
 
     const std::string socket_path = std::string(runtime_dir) + "/hypr/" + instance_signature + "/.socket.sock";
-    // почему команда начинается с j/ ?
     const std::string request = "j/" + command;
 
     sockaddr_un socket_address { };
