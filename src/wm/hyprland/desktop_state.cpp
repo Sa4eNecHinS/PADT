@@ -1,7 +1,23 @@
 #include "wm/hyprland/hyprland.hpp"
 
-#include <iostream>
 #include <nlohmann/json.hpp>
+
+namespace {
+
+WorkspaceOccupancy query_workspace()
+{
+    const auto response = request_hyprland_json("activeworkspace");
+    if (response) {
+        const auto workspace = nlohmann::json::parse(*response, nullptr, false);
+        const auto count = workspace.find("windows");
+        if (count != workspace.end() && count->is_number_integer() && *count >= 0) {
+            return *count == 0 ? WorkspaceOccupancy::Empty : WorkspaceOccupancy::Occupied;
+        }
+    }
+    return WorkspaceOccupancy::Unknown;
+}
+
+}
 
 std::optional<DesktopState> query_hyprland_desktop_state()
 {
@@ -9,16 +25,17 @@ std::optional<DesktopState> query_hyprland_desktop_state()
     if (!response) {
         return std::nullopt;
     }
-    std::cout << "active window -> " << *response << '\n';
-
     try {
         const auto json = nlohmann::json::parse(*response);
         DesktopState state { };
         state.wm = WMKind::hyprland;
-        if (json.is_object() && json.empty()) {
+        // A focused window proves occupancy. Loss of focus alone proves nothing.
+        if (json.is_object() && (json.empty() || json.at("address") == "")) {
+            state.workspace = query_workspace();
             return state;
         }
 
+        state.workspace = WorkspaceOccupancy::Occupied;
         state.address = json.at("address").get<std::string>();
         state.app = json.at("class").get<std::string>();
         state.title = json.at("title").get<std::string>();

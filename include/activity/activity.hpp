@@ -25,6 +25,7 @@ struct Activity {
 };
 
 enum class UpdateKind {
+    workspace_invalidated,
     active_window_changed,
     active_window_address_changed,
     window_title_changed,

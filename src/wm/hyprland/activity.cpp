@@ -17,6 +17,16 @@ std::optional<ActivityUpdate> parse_hyprland_activity(std::string_view event)
     const auto data = delimiter == std::string_view::npos
         ? std::string_view {} : event.substr(delimiter + 2);
 
+    // The active workspace or its window count can change without a focus event.
+    if (name == "workspace" || name == "workspacev2" || name == "focusedmon"
+        || name == "focusedmonv2" || name == "activespecial" || name == "activespecialv2"
+        || name == "moveworkspace" || name == "moveworkspacev2" || name == "openwindow"
+        || name == "closewindow" || name == "movewindow" || name == "movewindowv2") {
+        ActivityUpdate update { };
+        update.kind = UpdateKind::workspace_invalidated;
+        return update;
+    }
+
     if (name == "activewindow") {
         const std::size_t separator = data.find(',');
 

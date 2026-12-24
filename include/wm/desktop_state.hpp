@@ -10,8 +10,11 @@ enum class WMKind {
     niri,
 };
 
+enum class WorkspaceOccupancy { Unknown, Empty, Occupied };
+
 struct DesktopState {
     WMKind wm = WMKind::unknown;
+    WorkspaceOccupancy workspace = WorkspaceOccupancy::Unknown;
     std::optional<std::string> app;
     std::optional<std::string> title;
     std::optional<std::string> address;

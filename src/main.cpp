@@ -1,9 +1,12 @@
 #include "activity/activity.hpp"
 #include "activity/activity_tracker.hpp"
+#include "activity/idle_tracker.hpp"
+#include "idle_config.hpp"
 #include "tmux/tmux_context.hpp"
 #include "tmux/tmux_event.hpp"
 #include "wm/wm_ipc.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -25,6 +28,43 @@ volatile std::sig_atomic_t stopping = 0;
 void request_stop(int)
 {
     stopping = 1;
+}
+
+struct ObservationTime {
+    Timestamp wall = std::chrono::system_clock::now();
+    IdleTracker::Clock::time_point steady = IdleTracker::Clock::now();
+};
+
+int wait_for_events(std::vector<pollfd>& fds, int tmux_timeout, int idle_timeout)
+{
+    const int timeout = tmux_timeout < 0 ? idle_timeout
+        : idle_timeout < 0               ? tmux_timeout
+                                         : std::min(tmux_timeout, idle_timeout);
+    const timespec delay { timeout / 1000, (timeout % 1000) * 1000000L };
+
+    // Atomically unblock stop signals when waiting, so a signal just before an
+    // indefinite wait cannot leave the daemon asleep. Don't mask them in tmux.
+    sigset_t stop_signals, previous;
+    ::sigemptyset(&stop_signals);
+    ::sigaddset(&stop_signals, SIGINT);
+    ::sigaddset(&stop_signals, SIGTERM);
+    ::sigprocmask(SIG_BLOCK, &stop_signals, &previous);
+    const int ready = stopping ? 0
+                               : ::ppoll(fds.data(), fds.size(), timeout < 0 ? nullptr : &delay, &previous);
+    const int error = errno;
+    ::sigprocmask(SIG_SETMASK, &previous, nullptr);
+    errno = error;
+    return ready;
+}
+
+void print_workspace(const std::optional<DesktopState>& desktop)
+{
+    const auto workspace = desktop ? desktop->workspace : WorkspaceOccupancy::Unknown;
+    std::cout << "[desktop] workspace="
+              << (workspace == WorkspaceOccupancy::Empty             ? "empty"
+                         : workspace == WorkspaceOccupancy::Occupied ? "occupied"
+                                                                     : "unknown")
+              << " window=" << (desktop ? desktop->address.value_or("none") : "none") << '\n';
 }
 
 void print_tmux_event(const TmuxEvent& event)
@@ -63,17 +103,23 @@ void print_tmux_context(const std::optional<TmuxContext>& context)
               << " client_pid=" << context->client_pid << " tty=" << context->client_tty << '\n';
 }
 
+void print_interval(Timestamp from, Timestamp to)
+{
+    using namespace std::chrono;
+    const auto start = floor<milliseconds>(from);
+    const auto end = floor<milliseconds>(to);
+    std::cout << " start=" << start << "Z end=" << end << "Z duration=" << end - start;
+}
+
 void print_completed(const std::optional<Activity>& activity)
 {
     if (!activity) {
         return;
     }
-    using namespace std::chrono;
     const auto& context = activity->context;
-    const auto start = floor<milliseconds>(activity->start_time);
-    const auto end = floor<milliseconds>(activity->end_time);
-    std::cout << "[activity] start=" << start << "Z end=" << end << "Z duration=" << end - start
-              << " window=" << context.window_address << " app=" << std::quoted(context.app);
+    std::cout << "[activity]";
+    print_interval(activity->start_time, activity->end_time);
+    std::cout << " window=" << context.window_address << " app=" << std::quoted(context.app);
     if (context.tmux_session) {
         std::cout << " session=" << std::quoted(*context.tmux_session)
                   << " pane=" << context.tmux_pane.value_or("")
@@ -83,13 +129,32 @@ void print_completed(const std::optional<Activity>& activity)
     std::cout << " title=" << std::quoted(context.title.value_or("")) << '\n';
 }
 
-void observe_activity(ActivityTracker& tracker, const std::optional<DesktopState>& desktop,
-    const TmuxContextReader& tmux, Timestamp at)
+void observe_idle(IdleTracker& idle, bool empty, ObservationTime at)
 {
-    if (!desktop || !desktop->address || desktop->address->empty()) {
-        print_completed(tracker.finish(at));
+    using namespace std::chrono;
+    const auto previous = idle.state();
+    if (const auto interval = idle.observe(empty, at.wall, at.steady)) {
+        std::cout << "[idle]";
+        print_interval(interval->start_time, interval->end_time);
+        std::cout << '\n';
+    } else if (previous != idle.state()) {
+        const auto status = idle.state() == IdleTracker::State::Pending ? "pending"
+            : idle.state() == IdleTracker::State::Idle                  ? "confirmed"
+                                                                        : "unclassified";
+        std::cout << "[idle] " << status << " at=" << floor<milliseconds>(at.wall) << "Z\n";
+    }
+}
+
+void observe_activity(ActivityTracker& tracker, IdleTracker& idle,
+    const std::optional<DesktopState>& desktop, const TmuxContextReader& tmux, ObservationTime at)
+{
+    const bool empty = desktop && desktop->workspace == WorkspaceOccupancy::Empty;
+    if (empty || !desktop || !desktop->address || desktop->address->empty()) {
+        print_completed(tracker.finish(at.wall));
+        observe_idle(idle, empty, at);
         return;
     }
+    observe_idle(idle, false, at);
 
     ActivityContext context;
     context.window_address = *desktop->address;
@@ -107,16 +172,20 @@ void observe_activity(ActivityTracker& tracker, const std::optional<DesktopState
         context.tmux_session = client->session;
         context.tmux_pane = client->pane_id;
     }
-    print_completed(tracker.observe(std::move(context), resolution, at));
+    print_completed(tracker.observe(std::move(context), resolution, at.wall));
 }
 
 }
 
-int main()
+int main(int argc, char* argv[])
 try {
+    const auto threshold = idle_threshold(argc, argv);
+    std::cout << "[idle] threshold=" << threshold << '\n';
+    IdleTracker idle(threshold);
     // Unwind normally on Ctrl+C so the listener removes its socket file.
     std::signal(SIGINT, request_stop);
     std::signal(SIGTERM, request_stop);
+    const ObservationTime startup;
     WMIPC wm;
     std::string path = "/tmp/padt-tmux-" + std::to_string(::getuid()) + ".sock";
 
@@ -124,7 +193,8 @@ try {
     TmuxContextReader tmux;
     tmux.set_desktop(wm.desktop_state());
     ActivityTracker tracker;
-    observe_activity(tracker, wm.desktop_state(), tmux, std::chrono::system_clock::now());
+    print_workspace(wm.desktop_state());
+    observe_activity(tracker, idle, wm.desktop_state(), tmux, startup);
     std::cout << "[tmux] listening on " << path << std::endl;
 
     std::vector<pollfd> fds;
@@ -133,7 +203,11 @@ try {
             { tmux.fd(), POLLIN, 0 } };
         const auto first_client = fds.size();
         tmux_event.append_client_fds(fds);
-        int ready = ::poll(fds.data(), fds.size(), tmux.poll_timeout());
+        const int ready = wait_for_events(fds, tmux.poll_timeout(),
+            idle.poll_timeout(IdleTracker::Clock::now()));
+        if (stopping) {
+            break;
+        }
 
         if (ready == -1) {
             if (errno == EINTR) {
@@ -144,7 +218,7 @@ try {
             return EXIT_FAILURE;
         }
 
-        const auto observed_at = std::chrono::system_clock::now();
+        const ObservationTime observed_at;
         if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             std::cerr << "Lost tmux listening socket\n";
             return EXIT_FAILURE;
@@ -153,12 +227,12 @@ try {
         if (accepting) {
             tmux_event.accept_available();
         }
-        bool focus_changed = false;
+        bool refresh_desktop = false;
         for (std::size_t i = first_client; i < fds.size(); ++i) {
             if (fds[i].revents) {
                 for (const auto& event : tmux_event.read_client(fds[i])) {
                     print_tmux_event(event);
-                    focus_changed |= event.kind == TmuxEvent::Kind::focus;
+                    refresh_desktop |= event.kind == TmuxEvent::Kind::focus;
                     tmux.notify(event);
                 }
             }
@@ -174,15 +248,16 @@ try {
         // POLLERR - an error has occurred on the device or stream
         if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
             const auto result = wm.read_available();
-            focus_changed |= result.active_title_invalidated;
+            refresh_desktop |= result.active_title_invalidated;
 
             for (const ActivityUpdate& update : result.updates) {
-                if (update.kind == UpdateKind::active_window_address_changed) {
-                    focus_changed = true;
+                if (update.kind == UpdateKind::active_window_address_changed
+                    || update.kind == UpdateKind::workspace_invalidated) {
+                    refresh_desktop = true;
                 }
 
                 if (update.kind == UpdateKind::active_window_changed) {
-                    focus_changed = true;
+                    refresh_desktop = true;
                     std::cout << "[desktop] focus app=" << std::quoted(update.app_name.value_or(""))
                               << " title=" << std::quoted(update.title.value_or("")) << '\n';
                 }
@@ -199,8 +274,9 @@ try {
             }
         }
         // A terminal focus hook can arrive before the compositor event.
-        if (focus_changed) {
+        if (refresh_desktop) {
             wm.refresh_desktop_state();
+            print_workspace(wm.desktop_state());
             if (tmux.set_desktop(wm.desktop_state())) {
                 print_tmux_context(tmux.context());
             }
@@ -210,11 +286,11 @@ try {
         if (!accepting && tmux.process(fds[2].revents)) {
             print_tmux_context(tmux.context());
         }
-        observe_activity(tracker, wm.desktop_state(), tmux, observed_at);
+        observe_activity(tracker, idle, wm.desktop_state(), tmux, observed_at);
         std::cout.flush();
     }
 
-    print_completed(tracker.finish(std::chrono::system_clock::now()));
+    observe_activity(tracker, idle, std::nullopt, tmux, ObservationTime { });
     return EXIT_SUCCESS;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

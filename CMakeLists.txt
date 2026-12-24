@@ -10,12 +10,14 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 add_executable(padt
     src/main.cpp
+    src/idle_config.cpp
     src/wm/wm_ipc.cpp
     src/wm/activity.cpp
     src/wm/hyprland/ipc.cpp
     src/wm/hyprland/desktop_state.cpp
     src/wm/hyprland/activity.cpp
     src/activity/activity_tracker.cpp
+    src/activity/idle_tracker.cpp
     src/tmux/tmux_context.cpp
     src/tmux/tmux_event.cpp
 )
@@ -41,4 +43,15 @@ if(BUILD_TESTING)
     )
     target_include_directories(activity_tracker_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
     add_test(NAME activity_tracker COMMAND activity_tracker_test)
+
+    add_executable(idle_tracker_test tests/idle_tracker.cpp src/activity/idle_tracker.cpp)
+    target_include_directories(idle_tracker_test PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    add_test(NAME idle_tracker COMMAND idle_tracker_test)
+
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME idle_integration COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/idle_integration.py $<TARGET_FILE:padt>)
+        set_tests_properties(idle_integration PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+    endif()
 endif()
