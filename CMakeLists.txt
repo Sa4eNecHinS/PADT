@@ -11,6 +11,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_executable(padt
     src/main.cpp
     src/idle_config.cpp
+    src/notification.cpp
+    src/storage/interval_store.cpp
+    src/storage/sqlite_storage.cpp
+    src/storage/event_journal.cpp
     src/wm/wm_ipc.cpp
     src/wm/activity.cpp
     src/wm/hyprland/ipc.cpp
@@ -27,7 +31,10 @@ target_include_directories(padt PRIVATE
 )
 
 find_package(nlohmann_json CONFIG REQUIRED)
-target_link_libraries(padt PRIVATE nlohmann_json::nlohmann_json)
+find_package(SQLite3 3.24 REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(UUID REQUIRED IMPORTED_TARGET uuid)
+target_link_libraries(padt PRIVATE nlohmann_json::nlohmann_json SQLite::SQLite3 PkgConfig::UUID)
 
 target_compile_options(padt PRIVATE
     -Wall
@@ -52,6 +59,9 @@ if(BUILD_TESTING)
     if(Python3_Interpreter_FOUND)
         add_test(NAME idle_integration COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/tests/idle_integration.py $<TARGET_FILE:padt>)
-        set_tests_properties(idle_integration PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+        add_test(NAME storage_integration COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/storage_integration.py $<TARGET_FILE:padt>)
+        set_tests_properties(idle_integration storage_integration PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 30 RESOURCE_LOCK padt_tmux_socket)
     endif()
 endif()

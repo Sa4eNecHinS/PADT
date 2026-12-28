@@ -1,14 +1,16 @@
 """Run the real event loop against temporary Hyprland IPC sockets."""
 
+import json
 import os
 import re
 import select
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 
@@ -55,7 +57,7 @@ def expect(proc, prefix):
 
 
 @contextmanager
-def daemon(workspace, threshold, *args, stop=signal.SIGTERM):
+def daemon(workspace, threshold, *args, stop=signal.SIGTERM, expected=0):
     log.clear()
     with subprocess.Popen([binary, *args], env=env, stdout=subprocess.PIPE, bufsize=0) as proc:
         try:
@@ -74,7 +76,8 @@ def daemon(workspace, threshold, *args, stop=signal.SIGTERM):
                 tail, _ = proc.communicate(timeout=3)
                 print(tail.decode(), end='')
                 log.extend(tail.decode().splitlines())
-                assert proc.returncode == 0 and not hook.exists()
+                assert proc.returncode == expected
+                assert hook.exists() == (stop == signal.SIGKILL)
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -111,15 +114,35 @@ def exercise():
     assert [before[0], idle[0], after[0]] == ['activity', 'idle', 'activity']
     assert before[2] == idle[1] and idle[2] == after[1] and int(idle[3]) >= 1000
     assert sum(line.startswith('[idle] pending') for line in log) == 1
+    database = Path(env['XDG_DATA_HOME']) / 'padt/padt.db'
+    with closing(sqlite3.connect(database)) as db:
+        db.row_factory = sqlite3.Row
+        rows = [dict(row) for row in db.execute('SELECT * FROM intervals ORDER BY rowid')]
+    assert [row['kind'] for row in rows] == ['activity', 'idle', 'activity']
+    assert rows[0]['end_time'] == rows[1]['start_time'] and rows[1]['end_time'] == rows[2]['start_time']
+    assert rows[1]['app'] is None and rows[1]['end_time'] - rows[1]['start_time'] == int(idle[3])
+    logs = Path(env['HOME']) / '.local/share/padt/logs'
+    assert rows == [json.loads(line) for path in sorted(logs.glob('*.jsonl'))
+                    for line in path.read_text().splitlines()]
 
     for value in ('0', '-1', '1x', '999999999999999999999'):
         bad = subprocess.run([binary, '--idle-threshold', value], env=env, timeout=3)
         assert bad.returncode != 0
 
+    # Replay must also restore idle intervals, not just activity.
+    with closing(sqlite3.connect(database)) as db:
+        db.execute("DELETE FROM intervals WHERE kind = 'idle'")
+        db.commit()
     # Restart empty with the saved threshold. SIGINT completes confirmed idle.
     with daemon(empty, 1, stop=signal.SIGINT) as (proc, change):
         expect(proc, '[idle] confirmed')
     assert len(intervals()) == 1 and intervals()[0][0] == 'idle'
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute('SELECT kind, COUNT(*) FROM intervals GROUP BY kind ORDER BY kind').fetchall() == [
+            ('activity', 2), ('idle', 2)]
+        db.row_factory = sqlite3.Row
+        restored = db.execute('SELECT * FROM intervals WHERE event_id = ?', (rows[1]['event_id'],)).fetchone()
+        assert dict(restored) == rows[1]
 
     with daemon(None, 60, '--idle-threshold', '60') as (proc, change):
         change('closewindow>>a', empty)
@@ -143,17 +166,26 @@ def exercise():
     setting.write_text('10 trailing garbage\n')
     with daemon(occupied, 300):
         pass
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute('SELECT COUNT(*) FROM intervals').fetchone() == (6,)
 
-
-if hook.exists():
-    print('Skipping: tmux hook socket already in use')
-    sys.exit(77)
 
 log = []
-with tempfile.TemporaryDirectory() as root:
-    env = dict(os.environ, XDG_RUNTIME_DIR=root, HYPRLAND_INSTANCE_SIGNATURE='test',
-               XDG_CONFIG_HOME=root, HOME=root)
-    directory = Path(root) / 'hypr/test'
-    directory.mkdir(parents=True)
-    with listener(directory / '.socket2.sock') as events, listener(directory / '.socket.sock') as requests:
-        exercise()
+
+
+def run(test):
+    global env, events, requests
+    if hook.exists():
+        print('Skipping: tmux hook socket already in use')
+        sys.exit(77)
+    with tempfile.TemporaryDirectory() as root:
+        env = dict(os.environ, XDG_RUNTIME_DIR=root, HYPRLAND_INSTANCE_SIGNATURE='test',
+                   XDG_CONFIG_HOME=root, XDG_DATA_HOME=root, HOME=root)
+        directory = Path(root) / 'hypr/test'
+        directory.mkdir(parents=True)
+        with listener(directory / '.socket2.sock') as events, listener(directory / '.socket.sock') as requests:
+            test()
+
+
+if __name__ == '__main__':
+    run(exercise)

@@ -2,21 +2,23 @@
 #include "activity/activity_tracker.hpp"
 #include "activity/idle_tracker.hpp"
 #include "idle_config.hpp"
+#include "storage/interval_store.hpp"
 #include "tmux/tmux_context.hpp"
 #include "tmux/tmux_event.hpp"
 #include "wm/wm_ipc.hpp"
 
-#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <exception>
 #include <iomanip>
+#include <initializer_list>
 #include <iostream>
 #include <optional>
 #include <poll.h>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -35,11 +37,14 @@ struct ObservationTime {
     IdleTracker::Clock::time_point steady = IdleTracker::Clock::now();
 };
 
-int wait_for_events(std::vector<pollfd>& fds, int tmux_timeout, int idle_timeout)
+int wait_for_events(std::vector<pollfd>& fds, std::initializer_list<int> timeouts)
 {
-    const int timeout = tmux_timeout < 0 ? idle_timeout
-        : idle_timeout < 0               ? tmux_timeout
-                                         : std::min(tmux_timeout, idle_timeout);
+    int timeout = -1;
+    for (const int delay : timeouts) {
+        if (delay >= 0 && (timeout < 0 || delay < timeout)) {
+            timeout = delay;
+        }
+    }
     const timespec delay { timeout / 1000, (timeout % 1000) * 1000000L };
 
     // Atomically unblock stop signals when waiting, so a signal just before an
@@ -111,11 +116,12 @@ void print_interval(Timestamp from, Timestamp to)
     std::cout << " start=" << start << "Z end=" << end << "Z duration=" << end - start;
 }
 
-void print_completed(const std::optional<Activity>& activity)
+void complete_activity(IntervalStore& store, const std::optional<Activity>& activity)
 {
     if (!activity) {
         return;
     }
+    store.save(*activity);
     const auto& context = activity->context;
     std::cout << "[activity]";
     print_interval(activity->start_time, activity->end_time);
@@ -129,11 +135,12 @@ void print_completed(const std::optional<Activity>& activity)
     std::cout << " title=" << std::quoted(context.title.value_or("")) << '\n';
 }
 
-void observe_idle(IdleTracker& idle, bool empty, ObservationTime at)
+void observe_idle(IdleTracker& idle, IntervalStore& store, bool empty, ObservationTime at)
 {
     using namespace std::chrono;
     const auto previous = idle.state();
     if (const auto interval = idle.observe(empty, at.wall, at.steady)) {
+        store.save(*interval);
         std::cout << "[idle]";
         print_interval(interval->start_time, interval->end_time);
         std::cout << '\n';
@@ -145,16 +152,16 @@ void observe_idle(IdleTracker& idle, bool empty, ObservationTime at)
     }
 }
 
-void observe_activity(ActivityTracker& tracker, IdleTracker& idle,
+void observe_activity(ActivityTracker& tracker, IdleTracker& idle, IntervalStore& store,
     const std::optional<DesktopState>& desktop, const TmuxContextReader& tmux, ObservationTime at)
 {
     const bool empty = desktop && desktop->workspace == WorkspaceOccupancy::Empty;
     if (empty || !desktop || !desktop->address || desktop->address->empty()) {
-        print_completed(tracker.finish(at.wall));
-        observe_idle(idle, empty, at);
+        complete_activity(store, tracker.finish(at.wall));
+        observe_idle(idle, store, empty, at);
         return;
     }
-    observe_idle(idle, false, at);
+    observe_idle(idle, store, false, at);
 
     ActivityContext context;
     context.window_address = *desktop->address;
@@ -172,7 +179,7 @@ void observe_activity(ActivityTracker& tracker, IdleTracker& idle,
         context.tmux_session = client->session;
         context.tmux_pane = client->pane_id;
     }
-    print_completed(tracker.observe(std::move(context), resolution, at.wall));
+    complete_activity(store, tracker.observe(std::move(context), resolution, at.wall));
 }
 
 }
@@ -185,6 +192,9 @@ try {
     // Unwind normally on Ctrl+C so the listener removes its socket file.
     std::signal(SIGINT, request_stop);
     std::signal(SIGTERM, request_stop);
+    // Titles and working directories are private, including SQLite sidecar files.
+    ::umask(0077);
+    IntervalStore store;
     const ObservationTime startup;
     WMIPC wm;
     std::string path = "/tmp/padt-tmux-" + std::to_string(::getuid()) + ".sock";
@@ -194,17 +204,18 @@ try {
     tmux.set_desktop(wm.desktop_state());
     ActivityTracker tracker;
     print_workspace(wm.desktop_state());
-    observe_activity(tracker, idle, wm.desktop_state(), tmux, startup);
+    observe_activity(tracker, idle, store, wm.desktop_state(), tmux, startup);
     std::cout << "[tmux] listening on " << path << std::endl;
 
+    int exit_status = EXIT_SUCCESS;
     std::vector<pollfd> fds;
     while (!stopping) {
         fds = { { wm.fd(), POLLIN, 0 }, { tmux_event.fd(), POLLIN, 0 },
             { tmux.fd(), POLLIN, 0 } };
         const auto first_client = fds.size();
         tmux_event.append_client_fds(fds);
-        const int ready = wait_for_events(fds, tmux.poll_timeout(),
-            idle.poll_timeout(IdleTracker::Clock::now()));
+        const int ready = wait_for_events(fds, { tmux.poll_timeout(),
+            idle.poll_timeout(IdleTracker::Clock::now()), store.poll_timeout() });
         if (stopping) {
             break;
         }
@@ -215,13 +226,15 @@ try {
             }
 
             perror("poll");
-            return EXIT_FAILURE;
+            exit_status = EXIT_FAILURE;
+            break;
         }
 
         const ObservationTime observed_at;
         if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             std::cerr << "Lost tmux listening socket\n";
-            return EXIT_FAILURE;
+            exit_status = EXIT_FAILURE;
+            break;
         }
         const bool accepting = fds[1].revents & POLLIN;
         if (accepting) {
@@ -241,7 +254,8 @@ try {
         // POLLNVAL - fd value is invalid
         if (pfd.revents & POLLNVAL) {
             std::cerr << "Invalid compositor socket\n";
-            return EXIT_FAILURE;
+            exit_status = EXIT_FAILURE;
+            break;
         }
 
         // POLLHUP - device has been disconnected
@@ -270,7 +284,8 @@ try {
 
             if (result.disconnected || (pfd.revents & (POLLHUP | POLLERR))) {
                 std::cerr << "Compositor connection lost\n";
-                return EXIT_FAILURE;
+                exit_status = EXIT_FAILURE;
+                break;
             }
         }
         // A terminal focus hook can arrive before the compositor event.
@@ -286,12 +301,17 @@ try {
         if (!accepting && tmux.process(fds[2].revents)) {
             print_tmux_context(tmux.context());
         }
-        observe_activity(tracker, idle, wm.desktop_state(), tmux, observed_at);
+        observe_activity(tracker, idle, store, wm.desktop_state(), tmux, observed_at);
+        if (store.poll_timeout() == 0) {
+            store.retry();
+        }
         std::cout.flush();
     }
 
-    observe_activity(tracker, idle, std::nullopt, tmux, ObservationTime { });
-    return EXIT_SUCCESS;
+    observe_activity(tracker, idle, store, std::nullopt, tmux, ObservationTime { });
+    // A shutdown without a final interval may precede the next recovery deadline.
+    store.retry();
+    return exit_status;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return EXIT_FAILURE;
