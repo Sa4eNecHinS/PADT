@@ -1,11 +1,21 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <sys/types.h>
 
 using Timestamp = std::chrono::system_clock::time_point;
+
+// WebExtension IDs are scoped to one native messaging connection.
+struct BrowserTab {
+    std::uint64_t connection;
+    std::uint64_t window;
+    std::uint64_t tab;
+
+    bool operator==(const BrowserTab&) const = default;
+};
 
 struct ActivityContext {
     std::string window_id;
@@ -16,6 +26,8 @@ struct ActivityContext {
     std::optional<std::string> cwd;
     std::optional<std::string> tmux_session;
     std::optional<std::string> tmux_pane;
+    std::optional<BrowserTab> browser_tab;
+    std::optional<std::string> url;
 };
 
 struct Activity {

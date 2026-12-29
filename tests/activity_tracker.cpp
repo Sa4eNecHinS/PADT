@@ -98,6 +98,35 @@ void association_changes()
     check(after && after->start_time == attached->end_time && !after->context.sub_app);
 }
 
+void browser_boundaries_during_pending_tmux()
+{
+    ActivityTracker tracker;
+    const Timestamp t {};
+    auto context = desktop("0xa");
+    context.tmux_session = "work";
+    context.browser_tab = BrowserTab { 1, 2, 3 };
+    context.url = "https://example.test/";
+    check(!tracker.observe(context, Resolved, t));
+
+    auto pending = context;
+    pending.tmux_session.reset();
+    pending.title = "new title";
+    check(!tracker.observe(pending, Pending, t + 1s));
+    pending.browser_tab->tab = 4;
+    const auto first = tracker.observe(pending, Pending, t + 2s);
+    check(first && first->context.title == "new title" && first->context.browser_tab->tab == 3);
+    check(first->context.tmux_session == "work" && first->context.url == pending.url);
+
+    pending.browser_tab.reset();
+    pending.url.reset();
+    const auto second = tracker.observe(pending, Pending, t + 3s);
+    check(second && second->context.browser_tab->tab == 4 && second->context.tmux_session == "work");
+    const auto desktop_only = tracker.observe(pending, Unavailable, t + 4s);
+    check(desktop_only && !desktop_only->context.url && desktop_only->context.tmux_session == "work");
+    const auto last = tracker.finish(t + 5s);
+    check(last && !last->context.url && !last->context.tmux_session);
+}
+
 void desktop_only()
 {
     ActivityTracker tracker;
@@ -123,5 +152,6 @@ int main()
 {
     tracked_work();
     association_changes();
+    browser_boundaries_during_pending_tmux();
     desktop_only();
 }

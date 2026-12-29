@@ -72,7 +72,7 @@ void IntervalStore::save(const Activity& activity)
     const auto& context = activity.context;
     const StoredInterval event { event_id(), "activity", unix_ms(activity.start_time),
         unix_ms(activity.end_time), context.app, context.sub_app, context.title, context.cwd,
-        std::nullopt, context.tmux_session, context.tmux_pane };
+        context.url, context.tmux_session, context.tmux_pane };
     persist(&event);
 }
 

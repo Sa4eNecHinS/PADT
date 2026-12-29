@@ -1,6 +1,7 @@
 #include "activity/activity.hpp"
 #include "activity/activity_tracker.hpp"
 #include "activity/idle_tracker.hpp"
+#include "browser/browser_context.hpp"
 #include "idle_config.hpp"
 #include "storage/interval_store.hpp"
 #include "tmux/tmux_context.hpp"
@@ -17,6 +18,7 @@
 #include <iostream>
 #include <optional>
 #include <poll.h>
+#include <span>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -153,7 +155,8 @@ void observe_idle(IdleTracker& idle, IntervalStore& store, bool empty, Observati
 }
 
 void observe_activity(ActivityTracker& tracker, IdleTracker& idle, IntervalStore& store,
-    const std::optional<DesktopState>& desktop, const TmuxContextReader& tmux, ObservationTime at)
+    const std::optional<DesktopState>& desktop, const TmuxContextReader& tmux,
+    BrowserContextReader& browser, ObservationTime at)
 {
     const bool empty = desktop && desktop->workspace == WorkspaceOccupancy::Empty;
     if (empty || !desktop || !desktop->window_id || desktop->window_id->empty()) {
@@ -168,6 +171,10 @@ void observe_activity(ActivityTracker& tracker, IdleTracker& idle, IntervalStore
     context.pid = desktop->pid;
     context.app = desktop->app.value_or("");
     context.title = desktop->title;
+    if (auto tab = browser.context(*desktop)) {
+        context.browser_tab = tab->tab;
+        context.url = std::move(tab->url);
+    }
 
     auto resolution = ContextResolution::Unavailable;
     if (tmux.pending()) {
@@ -201,10 +208,11 @@ try {
 
     TmuxEventReader tmux_event(path);
     TmuxContextReader tmux;
+    BrowserContextReader browser;
     tmux.set_desktop(wm.desktop_state());
     ActivityTracker tracker;
     print_workspace(wm.desktop_state());
-    observe_activity(tracker, idle, store, wm.desktop_state(), tmux, startup);
+    observe_activity(tracker, idle, store, wm.desktop_state(), tmux, browser, startup);
     std::cout << "[tmux] listening on " << path << std::endl;
 
     int exit_status = EXIT_SUCCESS;
@@ -214,6 +222,8 @@ try {
             { tmux.fd(), POLLIN, 0 } };
         const auto first_client = fds.size();
         tmux_event.append_client_fds(fds);
+        const auto first_browser = fds.size();
+        browser.append_fds(fds);
         const int ready = wait_for_events(fds, { tmux.poll_timeout(),
             idle.poll_timeout(IdleTracker::Clock::now()), store.poll_timeout() });
         if (stopping) {
@@ -241,7 +251,7 @@ try {
             tmux_event.accept_available();
         }
         bool refresh_desktop = false;
-        for (std::size_t i = first_client; i < fds.size(); ++i) {
+        for (std::size_t i = first_client; i < first_browser; ++i) {
             if (fds[i].revents) {
                 for (const auto& event : tmux_event.read_client(fds[i])) {
                     print_tmux_event(event);
@@ -271,7 +281,7 @@ try {
                 // Preserve intermediate focus changes before resolving tmux
                 // for the last window in this wakeup.
                 if (disconnected || i + 1 < result.desktops.size()) {
-                    observe_activity(tracker, idle, store, desktop, tmux, observed_at);
+                    observe_activity(tracker, idle, store, desktop, tmux, browser, observed_at);
                 }
             }
 
@@ -287,14 +297,19 @@ try {
         if (!accepting && tmux.process(fds[2].revents)) {
             print_tmux_context(tmux.context());
         }
-        observe_activity(tracker, idle, store, wm.desktop_state(), tmux, observed_at);
+        // Use the compositor's latest focus for each individual browser frame.
+        const auto observe = [&] {
+            observe_activity(tracker, idle, store, wm.desktop_state(), tmux, browser, observed_at);
+        };
+        browser.process(std::span(fds).subspan(first_browser), observe);
+        observe();
         if (store.poll_timeout() == 0) {
             store.retry();
         }
         std::cout.flush();
     }
 
-    observe_activity(tracker, idle, store, std::nullopt, tmux, ObservationTime { });
+    observe_activity(tracker, idle, store, std::nullopt, tmux, browser, ObservationTime { });
     // A shutdown without a final interval may precede the next recovery deadline.
     store.retry();
     return exit_status;

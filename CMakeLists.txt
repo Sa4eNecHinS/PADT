@@ -23,9 +23,15 @@ add_executable(padt
     src/wm/hyprland/activity.cpp
     src/activity/activity_tracker.cpp
     src/activity/idle_tracker.cpp
+    src/browser/browser_context.cpp
     src/tmux/tmux_context.cpp
     src/tmux/tmux_event.cpp
 )
+
+add_executable(padt-browser-host
+    contrib/padt-browser-host.cpp
+)
+target_include_directories(padt-browser-host PRIVATE ${PROJECT_SOURCE_DIR}/include)
 
 target_include_directories(padt PRIVATE
     ${PROJECT_SOURCE_DIR}/include
@@ -47,6 +53,7 @@ target_compile_options(padt PRIVATE
     -Wextra
     -Wpedantic
 )
+target_compile_options(padt-browser-host PRIVATE -Wall -Wextra -Wpedantic)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -66,6 +73,13 @@ if(BUILD_TESTING)
     target_link_libraries(niri_state_test PRIVATE nlohmann_json::nlohmann_json)
     add_test(NAME niri_state COMMAND niri_state_test)
 
+    find_program(NODE_EXECUTABLE node)
+    if(NODE_EXECUTABLE)
+        add_test(NAME browser_extension COMMAND ${NODE_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/browser_extension.js
+            ${PROJECT_SOURCE_DIR}/contrib/browser-extension/background.js)
+    endif()
+
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME idle_integration COMMAND ${Python3_EXECUTABLE}
@@ -74,7 +88,9 @@ if(BUILD_TESTING)
             ${PROJECT_SOURCE_DIR}/tests/storage_integration.py $<TARGET_FILE:padt>)
         add_test(NAME niri_integration COMMAND ${Python3_EXECUTABLE} -B
             ${PROJECT_SOURCE_DIR}/tests/niri_integration.py $<TARGET_FILE:padt>)
-        set_tests_properties(idle_integration storage_integration niri_integration PROPERTIES
+        add_test(NAME browser_integration COMMAND ${Python3_EXECUTABLE} -B
+            ${PROJECT_SOURCE_DIR}/tests/browser_integration.py $<TARGET_FILE:padt> $<TARGET_FILE:padt-browser-host>)
+        set_tests_properties(idle_integration storage_integration niri_integration browser_integration PROPERTIES
             SKIP_RETURN_CODE 77 TIMEOUT 30 RESOURCE_LOCK padt_tmux_socket)
     endif()
 endif()
