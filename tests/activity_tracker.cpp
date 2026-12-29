@@ -17,10 +17,10 @@ void check(bool condition, std::source_location source = std::source_location::c
     }
 }
 
-ActivityContext desktop(std::string address)
+ActivityContext desktop(std::string id)
 {
     ActivityContext context;
-    context.window_address = std::move(address);
+    context.window_id = std::move(id);
     context.pid = 42;
     context.app = "ghostty";
     context.title = "initial";
@@ -63,12 +63,12 @@ void tracked_work()
     interval = tracker.observe(shell, Resolved, t + 7s);
     check(interval && interval->context.tmux_session == "work" && interval->start_time == t + 6s);
 
-    // Different address, same process. Repeated pending observations must not
+    // Different id, same process. Repeated pending observations must not
     // move the boundary or emit a temporary desktop-only interval.
     interval = tracker.observe(desktop("0xb"), Pending, t + 8s);
     check(interval && interval->start_time == t + 7s && interval->end_time == t + 8s);
     check(!tracker.observe(desktop("0xb"), Pending, t + 9s));
-    shell.window_address = "0xb";
+    shell.window_id = "0xb";
     check(!tracker.observe(shell, Resolved, t + 10s));
     check(!tracker.observe(desktop("0xb"), Pending, t + 11s));
     const auto last = tracker.finish(t + 12s);

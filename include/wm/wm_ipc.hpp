@@ -1,16 +1,16 @@
 #pragma once
 
-#include "activity/activity.hpp"
 #include "wm/desktop_state.hpp"
+#include "wm/niri/niri.hpp"
 
 #include <optional>
 #include <string>
 #include <vector>
 
 struct WMReadResult {
-    std::vector<ActivityUpdate> updates;
+    // Keep ordered changes: several focus boundaries may share a socket read.
+    std::vector<std::optional<DesktopState>> desktops;
     bool disconnected = false;
-    bool active_title_invalidated = false;
 };
 
 class WMIPC {
@@ -19,6 +19,7 @@ private:
     int socket_fd_;
     std::string pending_;
     std::optional<DesktopState> desktop_state_;
+    std::optional<NiriEventStream> niri_;
 
     explicit WMIPC(WMKind kind);
 
@@ -31,6 +32,5 @@ public:
 
     int fd() const noexcept { return socket_fd_; }
     const std::optional<DesktopState>& desktop_state() const noexcept { return desktop_state_; }
-    void refresh_desktop_state();
-    WMReadResult read_available();
+    WMReadResult read_available(bool refresh_desktop = false);
 };

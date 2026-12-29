@@ -69,7 +69,7 @@ void print_workspace(const std::optional<DesktopState>& desktop)
               << (workspace == WorkspaceOccupancy::Empty             ? "empty"
                          : workspace == WorkspaceOccupancy::Occupied ? "occupied"
                                                                      : "unknown")
-              << " window=" << (desktop ? desktop->address.value_or("none") : "none") << '\n';
+              << " window=" << (desktop ? desktop->window_id.value_or("none") : "none") << '\n';
 }
 
 void print_tmux_event(const TmuxEvent& event)
@@ -104,7 +104,7 @@ void print_tmux_context(const std::optional<TmuxContext>& context)
               << " pane=" << context->pane_id
               << " command=" << std::quoted(context->command)
               << " cwd=" << std::quoted(context->cwd)
-              << " window=" << context->window_address << " pid=" << context->window_pid
+              << " window=" << context->window_id << " pid=" << context->window_pid
               << " client_pid=" << context->client_pid << " tty=" << context->client_tty << '\n';
 }
 
@@ -125,7 +125,7 @@ void complete_activity(IntervalStore& store, const std::optional<Activity>& acti
     const auto& context = activity->context;
     std::cout << "[activity]";
     print_interval(activity->start_time, activity->end_time);
-    std::cout << " window=" << context.window_address << " app=" << std::quoted(context.app);
+    std::cout << " window=" << context.window_id << " app=" << std::quoted(context.app);
     if (context.tmux_session) {
         std::cout << " session=" << std::quoted(*context.tmux_session)
                   << " pane=" << context.tmux_pane.value_or("")
@@ -156,7 +156,7 @@ void observe_activity(ActivityTracker& tracker, IdleTracker& idle, IntervalStore
     const std::optional<DesktopState>& desktop, const TmuxContextReader& tmux, ObservationTime at)
 {
     const bool empty = desktop && desktop->workspace == WorkspaceOccupancy::Empty;
-    if (empty || !desktop || !desktop->address || desktop->address->empty()) {
+    if (empty || !desktop || !desktop->window_id || desktop->window_id->empty()) {
         complete_activity(store, tracker.finish(at.wall));
         observe_idle(idle, store, empty, at);
         return;
@@ -164,7 +164,7 @@ void observe_activity(ActivityTracker& tracker, IdleTracker& idle, IntervalStore
     observe_idle(idle, store, false, at);
 
     ActivityContext context;
-    context.window_address = *desktop->address;
+    context.window_id = *desktop->window_id;
     context.pid = desktop->pid;
     context.app = desktop->app.value_or("");
     context.title = desktop->title;
@@ -258,44 +258,30 @@ try {
             break;
         }
 
-        // POLLHUP - device has been disconnected
-        // POLLERR - an error has occurred on the device or stream
-        if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
-            const auto result = wm.read_available();
-            refresh_desktop |= result.active_title_invalidated;
-
-            for (const ActivityUpdate& update : result.updates) {
-                if (update.kind == UpdateKind::active_window_address_changed
-                    || update.kind == UpdateKind::workspace_invalidated) {
-                    refresh_desktop = true;
+        // A terminal focus hook can arrive before the compositor event.
+        if (refresh_desktop || (pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
+            const auto result = wm.read_available(refresh_desktop);
+            const bool disconnected = result.disconnected || (pfd.revents & (POLLHUP | POLLERR));
+            for (std::size_t i = 0; i < result.desktops.size(); ++i) {
+                const auto& desktop = result.desktops[i];
+                print_workspace(desktop);
+                if (tmux.set_desktop(desktop)) {
+                    print_tmux_context(tmux.context());
                 }
-
-                if (update.kind == UpdateKind::active_window_changed) {
-                    refresh_desktop = true;
-                    std::cout << "[desktop] focus app=" << std::quoted(update.app_name.value_or(""))
-                              << " title=" << std::quoted(update.title.value_or("")) << '\n';
-                }
-
-                if (update.kind == UpdateKind::window_title_changed) {
-                    std::cout << "[desktop] title window=" << update.window_address.value_or("")
-                              << " title=" << std::quoted(update.title.value_or("")) << '\n';
+                // Preserve intermediate focus changes before resolving tmux
+                // for the last window in this wakeup.
+                if (disconnected || i + 1 < result.desktops.size()) {
+                    observe_activity(tracker, idle, store, desktop, tmux, observed_at);
                 }
             }
 
-            if (result.disconnected || (pfd.revents & (POLLHUP | POLLERR))) {
+            if (disconnected) {
                 std::cerr << "Compositor connection lost\n";
                 exit_status = EXIT_FAILURE;
                 break;
             }
         }
-        // A terminal focus hook can arrive before the compositor event.
-        if (refresh_desktop) {
-            wm.refresh_desktop_state();
-            print_workspace(wm.desktop_state());
-            if (tmux.set_desktop(wm.desktop_state())) {
-                print_tmux_context(tmux.context());
-            }
-        }
+
         // Newly accepted hooks join the next poll. Process their queued messages
         // before publishing a query that became ready in the same wakeup.
         if (!accepting && tmux.process(fds[2].revents)) {

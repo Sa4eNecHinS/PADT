@@ -8,7 +8,7 @@
 using Timestamp = std::chrono::system_clock::time_point;
 
 struct ActivityContext {
-    std::string window_address;
+    std::string window_id;
     std::optional<pid_t> pid;
     std::string app;
     std::optional<std::string> title;
@@ -27,7 +27,7 @@ struct Activity {
 enum class UpdateKind {
     workspace_invalidated,
     active_window_changed,
-    active_window_address_changed,
+    active_window_id_changed,
     window_title_changed,
     window_title_invalidated,
 };
@@ -35,7 +35,7 @@ enum class UpdateKind {
 struct ActivityUpdate {
     UpdateKind kind;
 
-    std::optional<std::string> window_address;
+    std::optional<std::string> window_id;
     std::optional<std::string> app_name;
     std::optional<std::string> title;
 };

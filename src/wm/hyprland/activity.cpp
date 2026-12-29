@@ -1,9 +1,12 @@
 #include "wm/hyprland/hyprland.hpp"
 
+#include <iomanip>
+#include <iostream>
+
 namespace {
 
 // Socket events omit the prefix used by j/activewindow.
-std::string window_address(std::string_view address)
+std::string window_id(std::string_view address)
 {
     return address.starts_with("0x") ? std::string(address) : "0x" + std::string(address);
 }
@@ -43,8 +46,8 @@ std::optional<ActivityUpdate> parse_hyprland_activity(std::string_view event)
 
     if (name == "activewindowv2") {
         ActivityUpdate update { };
-        update.kind = UpdateKind::active_window_address_changed;
-        update.window_address = data;
+        update.kind = UpdateKind::active_window_id_changed;
+        update.window_id = data.empty() ? "" : window_id(data);
         return update;
     }
 
@@ -57,7 +60,7 @@ std::optional<ActivityUpdate> parse_hyprland_activity(std::string_view event)
 
         ActivityUpdate update { };
         update.kind = UpdateKind::window_title_changed;
-        update.window_address = window_address(data.substr(0, separator));
+        update.window_id = window_id(data.substr(0, separator));
         update.title = data.substr(separator + 1);
         return update;
     }
@@ -69,9 +72,41 @@ std::optional<ActivityUpdate> parse_hyprland_activity(std::string_view event)
 
         ActivityUpdate update { };
         update.kind = UpdateKind::window_title_invalidated;
-        update.window_address = window_address(data);
+        update.window_id = window_id(data);
         return update;
     }
 
     return std::nullopt;
+}
+
+void HyprlandEventBatch::apply(std::string_view line, std::optional<DesktopState>& desktop)
+{
+    const auto update = parse_hyprland_activity(line);
+    if (!update) {
+        return;
+    }
+    switch (update->kind) {
+    case UpdateKind::active_window_changed:
+        std::cout << "[desktop] focus app=" << std::quoted(update->app_name.value_or(""))
+                  << " title=" << std::quoted(update->title.value_or("")) << '\n';
+        [[fallthrough]];
+    case UpdateKind::active_window_id_changed:
+    case UpdateKind::workspace_invalidated:
+        desktop_invalidated = true;
+        break;
+    case UpdateKind::window_title_invalidated:
+        if (desktop && desktop->window_id == update->window_id) {
+            title_invalidated = true;
+        }
+        break;
+    case UpdateKind::window_title_changed:
+        std::cout << "[desktop] title window=" << update->window_id.value_or("")
+                  << " title=" << std::quoted(update->title.value_or("")) << '\n';
+        if (desktop && desktop->window_id == update->window_id) {
+            desktop->title = update->title;
+            // windowtitlev2 can resolve a preceding windowtitle in this batch.
+            title_invalidated = false;
+        }
+        break;
+    }
 }

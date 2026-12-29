@@ -36,7 +36,7 @@ std::optional<DesktopState> query_hyprland_desktop_state()
         }
 
         state.workspace = WorkspaceOccupancy::Occupied;
-        state.address = json.at("address").get<std::string>();
+        state.window_id = json.at("address").get<std::string>();
         state.app = json.at("class").get<std::string>();
         state.title = json.at("title").get<std::string>();
         state.pid = json.at("pid").get<pid_t>();

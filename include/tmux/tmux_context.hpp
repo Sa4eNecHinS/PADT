@@ -15,7 +15,7 @@ struct TmuxContext {
     std::string pane_id;
     std::string command;
     std::string cwd;
-    std::string window_address;
+    std::string window_id;
     pid_t window_pid = 0;
     pid_t client_pid = 0;
     std::string client_tty;
@@ -31,7 +31,7 @@ private:
     pid_t child_ = -1;
     std::string output_;
     pid_t window_pid_ = 0;
-    std::string window_address_;
+    std::string window_id_;
     pid_t previous_client_pid_ = 0;
     std::uint64_t generation_ = 0;
     std::uint64_t query_generation_ = 0;

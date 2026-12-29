@@ -45,8 +45,7 @@ SQLiteStorage::SQLiteStorage(const std::filesystem::path& path)
     bool wal = false;
     check(sqlite3_exec(db, "PRAGMA journal_mode=WAL", [](void* data, int, char** row, char**) {
         *static_cast<bool*>(data) = row[0] && std::string_view(row[0]) == "wal";
-        return 0;
-    }, &wal, nullptr));
+        return 0; }, &wal, nullptr));
     if (!wal) {
         throw std::runtime_error("Cannot enable WAL");
     }

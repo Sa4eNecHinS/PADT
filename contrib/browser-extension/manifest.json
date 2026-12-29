@@ -1,0 +1,10 @@
+{
+    "manifest_version": 3,
+    "name": "PADT",
+    "version": "0.1.0",
+    "description": "Browser context provider for PADT",
+    "permissions": ["tabs"],
+    "background": {
+        "service_worker": "background.js"
+    }
+}

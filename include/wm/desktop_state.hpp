@@ -17,6 +17,9 @@ struct DesktopState {
     WorkspaceOccupancy workspace = WorkspaceOccupancy::Unknown;
     std::optional<std::string> app;
     std::optional<std::string> title;
-    std::optional<std::string> address;
+    // Opaque within the compositor session: never parse it outside the adapter.
+    std::optional<std::string> window_id;
     std::optional<pid_t> pid;
+
+    bool operator==(const DesktopState&) const = default;
 };

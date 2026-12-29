@@ -6,7 +6,7 @@ namespace {
 
 bool same_window(const ActivityContext& a, const ActivityContext& b)
 {
-    return a.window_address == b.window_address && a.pid == b.pid;
+    return a.window_id == b.window_id && a.pid == b.pid;
 }
 
 bool same_work(const ActivityContext& a, const ActivityContext& b)

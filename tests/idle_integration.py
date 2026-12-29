@@ -66,10 +66,11 @@ def daemon(workspace, threshold, *args, stop=signal.SIGTERM, expected=0):
                 expect(proc, f'[idle] threshold={threshold}s')
                 expect(proc, '[tmux] listening')
 
-                def change(event, state):
+                def change(event, state, *, refresh=True):
                     stream.sendall(event.encode() + b'\n')
-                    snapshot(state)
-                    expect(proc, '[desktop] workspace=')
+                    if refresh:
+                        snapshot(state)
+                        expect(proc, '[desktop] workspace=')
 
                 yield proc, change
                 proc.send_signal(stop)
@@ -97,6 +98,11 @@ def exercise():
     assert not intervals() and not any('pending' in line for line in log)
 
     with daemon(None, 1, '--idle-threshold', '1') as (proc, change):
+        # Hyprland's event id omits the 0x prefix. The v2 payload resolves
+        # title invalidation in place without another request or interval.
+        change('windowtitle>>a\nwindowtitlev2>>a,updated\nwindowtitlev2>>b,other', None, refresh=False)
+        expect(proc, '[desktop] title window=0xb')
+        assert not select.select([requests], [], [], 0)[0]
         change('workspacev2>>2,2', empty)
         expect(proc, '[idle] pending')
         change('workspace>>3', empty)
@@ -119,6 +125,7 @@ def exercise():
         db.row_factory = sqlite3.Row
         rows = [dict(row) for row in db.execute('SELECT * FROM intervals ORDER BY rowid')]
     assert [row['kind'] for row in rows] == ['activity', 'idle', 'activity']
+    assert rows[0]['title'] == 'updated' and rows[2]['title'] == 'file'
     assert rows[0]['end_time'] == rows[1]['start_time'] and rows[1]['end_time'] == rows[2]['start_time']
     assert rows[1]['app'] is None and rows[1]['end_time'] - rows[1]['start_time'] == int(idle[3])
     logs = Path(env['HOME']) / '.local/share/padt/logs'
@@ -179,7 +186,8 @@ def run(test):
         print('Skipping: tmux hook socket already in use')
         sys.exit(77)
     with tempfile.TemporaryDirectory() as root:
-        env = dict(os.environ, XDG_RUNTIME_DIR=root, HYPRLAND_INSTANCE_SIGNATURE='test',
+        # Preserve compositor detection precedence even in nested sessions.
+        env = dict(os.environ, XDG_RUNTIME_DIR=root, HYPRLAND_INSTANCE_SIGNATURE='test', NIRI_SOCKET='unused',
                    XDG_CONFIG_HOME=root, XDG_DATA_HOME=root, HOME=root)
         directory = Path(root) / 'hypr/test'
         directory.mkdir(parents=True)

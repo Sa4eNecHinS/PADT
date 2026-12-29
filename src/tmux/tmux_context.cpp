@@ -41,7 +41,7 @@ bool has_ancestor(pid_t client, pid_t window)
 }
 
 std::optional<TmuxContext> parse_clients(const std::string& output,
-    pid_t window_pid, const std::string& window_address)
+    pid_t window_pid, const std::string& window_id)
 {
     std::istringstream clients(output);
     std::optional<TmuxContext> active;
@@ -67,7 +67,7 @@ std::optional<TmuxContext> parse_clients(const std::string& output,
             return std::nullopt;
         }
         context.window_pid = window_pid;
-        context.window_address = window_address;
+        context.window_id = window_id;
         active = std::move(context);
     }
     return active;
@@ -163,18 +163,18 @@ bool TmuxContextReader::finish_query(bool cancel)
 bool TmuxContextReader::set_desktop(const std::optional<DesktopState>& desktop)
 {
     const pid_t pid = desktop ? desktop->pid.value_or(0) : 0;
-    const auto address = desktop ? desktop->address.value_or("") : "";
+    const auto id = desktop ? desktop->window_id.value_or("") : "";
+    if (pid == window_pid_ && id == window_id_) {
+        return false;
+    }
     ++generation_;
     // The WM and terminal report focus independently. Allow a late focus hook
     // to resolve the new window before committing a desktop-only interval.
     focus_deadline_ = Clock::now() + std::chrono::milliseconds(500);
-    if (pid == window_pid_ && address == window_address_) {
-        return false;
-    }
-    // The compositor can switch addresses before the old PTY reports focus-out.
+    // The compositor can switch windows before the old PTY reports focus-out.
     previous_client_pid_ = pid == window_pid_ && context_ ? context_->client_pid : 0;
     window_pid_ = pid;
-    window_address_ = address;
+    window_id_ = id;
     launch_retries_.clear();
     const bool changed = context_.has_value();
     context_.reset();
@@ -247,7 +247,7 @@ bool TmuxContextReader::process(short revents)
             if (!success) {
                 std::cerr << "[tmux] context query " << (expired ? "timed out" : "failed") << '\n';
             }
-            auto next = success ? parse_clients(output_, window_pid_, window_address_) : std::nullopt;
+            auto next = success ? parse_clients(output_, window_pid_, window_id_) : std::nullopt;
             if (next && next->client_pid == previous_client_pid_) {
                 next.reset();
             } else if (next) {
@@ -263,7 +263,7 @@ bool TmuxContextReader::process(short revents)
     }
     if (query_generation_ != generation_ || Clock::now() >= deadline_) {
         query_generation_ = generation_;
-        if (window_pid_ <= 1 || window_address_.empty()) {
+        if (window_pid_ <= 1 || window_id_.empty()) {
             launch_retries_.clear();
             focus_deadline_.reset();
             return changed;

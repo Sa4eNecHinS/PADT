@@ -1,5 +1,4 @@
 #include "wm/wm_ipc.hpp"
-#include "wm/activity.hpp"
 #include "wm/hyprland/hyprland.hpp"
 
 #include <unistd.h>
@@ -32,8 +31,11 @@ WMKind detect_compositor()
 WMIPC::WMIPC()
     : WMIPC(detect_compositor())
 {
-    // Subscribe first so changes during the initial query stay queued.
-    refresh_desktop_state();
+    // Hyprland uses a separate request socket. Niri sends both initial
+    // snapshots on the event stream and starts out unclassified.
+    if (kind_ == WMKind::hyprland) {
+        desktop_state_ = query_hyprland_desktop_state();
+    }
 }
 
 WMIPC::WMIPC(WMKind kind)
@@ -45,7 +47,9 @@ WMIPC::WMIPC(WMKind kind)
         socket_fd_ = connect_hyprland_events();
         break;
     case WMKind::niri:
-        throw std::runtime_error("Niri IPC is not supported yet");
+        niri_.emplace();
+        socket_fd_ = connect_niri_events();
+        break;
     case WMKind::unknown:
         throw std::runtime_error("Could not detect a supported Wayland compositor");
     }
@@ -59,19 +63,7 @@ WMIPC::~WMIPC()
     ::close(socket_fd_);
 }
 
-void WMIPC::refresh_desktop_state()
-{
-    switch (kind_) {
-    case WMKind::hyprland:
-        desktop_state_ = query_hyprland_desktop_state();
-        break;
-    case WMKind::niri:
-    case WMKind::unknown:
-        break;
-    }
-}
-
-WMReadResult WMIPC::read_available()
+WMReadResult WMIPC::read_available(bool refresh_desktop)
 {
     WMReadResult result;
     char buffer[4096];
@@ -102,27 +94,36 @@ WMReadResult WMIPC::read_available()
             errno, std::generic_category(), "compositor recv");
     }
 
+    HyprlandEventBatch hyprland;
     std::string_view remaining(pending_);
     while (!remaining.empty()) {
         const auto newline = remaining.find('\n');
         if (newline == std::string_view::npos) {
             break;
         }
-        if (auto update = parse_activity(kind_, remaining.substr(0, newline))) {
-            if (desktop_state_ && desktop_state_->address && update->window_address
-                && *desktop_state_->address == *update->window_address) {
-                if (update->kind == UpdateKind::window_title_changed) {
-                    desktop_state_->title = update->title;
-                    result.active_title_invalidated = false;
-                } else if (update->kind == UpdateKind::window_title_invalidated) {
-                    result.active_title_invalidated = true;
+        const auto line = remaining.substr(0, newline);
+        if (niri_) {
+            if (auto next = niri_->apply(line); next && next != desktop_state_) {
+                // Workspace and window updates aren't atomic. Collapse only
+                // adjacent unfocused snapshots, never distinct focus changes.
+                if (!result.desktops.empty() && !desktop_state_->window_id && !next->window_id) {
+                    result.desktops.pop_back();
                 }
+                desktop_state_ = std::move(next);
+                result.desktops.push_back(desktop_state_);
             }
-            result.updates.push_back(std::move(*update));
+        } else {
+            hyprland.apply(line, desktop_state_);
         }
         remaining.remove_prefix(newline + 1);
     }
     pending_.erase(0, pending_.size() - remaining.size());
+
+    if (kind_ == WMKind::hyprland && !result.disconnected
+        && (refresh_desktop || hyprland.desktop_invalidated || hyprland.title_invalidated)) {
+        desktop_state_ = query_hyprland_desktop_state();
+        result.desktops.push_back(desktop_state_);
+    }
 
     return result;
 }
