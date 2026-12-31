@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 int connect_niri_events();
 
@@ -14,7 +15,7 @@ int connect_niri_events();
 class NiriEventStream {
 public:
     // Consume a complete JSON line, including the initial subscription reply.
-    std::optional<DesktopState> apply(std::string_view line);
+    std::optional<DesktopState> apply(std::string_view line, std::vector<std::string>* closed_windows = nullptr);
 
 private:
     using Id = std::uint64_t;

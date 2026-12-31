@@ -117,7 +117,7 @@ def exercise():
 
     # Reverse snapshot order. No idle until the focused workspace is known.
     with daemon() as (proc, stream):
-        send(stream, {'Ok': 'Handled'}, {'WindowsChanged': {'windows': []}})
+        send(stream, {'Ok': 'Handled'}, {'WindowClosed': {'id': 30}}, {'WindowsChanged': {'windows': []}})
         expect(proc, '[desktop] workspace=unknown')
         send(stream, {'OverviewOpenedOrClosed': {'is_open': True}}, workspaces(42))
         assert not select.select([proc.stdout], [], [], 0.1)[0]

@@ -19,6 +19,12 @@ std::optional<ActivityUpdate> parse_hyprland_activity(std::string_view event)
     const auto name = event.substr(0, delimiter);
     const auto data = delimiter == std::string_view::npos
         ? std::string_view {} : event.substr(delimiter + 2);
+    if (name == "closewindow" && !data.empty()) {
+        ActivityUpdate update { };
+        update.kind = UpdateKind::window_closed;
+        update.window_id = window_id(data);
+        return update;
+    }
 
     // The active workspace or its window count can change without a focus event.
     if (name == "workspace" || name == "workspacev2" || name == "focusedmon"
@@ -92,6 +98,10 @@ void HyprlandEventBatch::apply(std::string_view line, std::optional<DesktopState
         [[fallthrough]];
     case UpdateKind::active_window_id_changed:
     case UpdateKind::workspace_invalidated:
+        desktop_invalidated = true;
+        break;
+    case UpdateKind::window_closed:
+        closed_windows.push_back(*update->window_id);
         desktop_invalidated = true;
         break;
     case UpdateKind::window_title_invalidated:

@@ -5,11 +5,16 @@
 
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
+struct DesktopWindowClosed {
+    std::string id;
+};
+
 struct WMReadResult {
-    // Keep ordered changes: several focus boundaries may share a socket read.
-    std::vector<std::optional<DesktopState>> desktops;
+    // Keep closures ordered with focus changes. A compositor ID can be reused.
+    std::vector<std::variant<std::optional<DesktopState>, DesktopWindowClosed>> updates;
     bool disconnected = false;
 };
 

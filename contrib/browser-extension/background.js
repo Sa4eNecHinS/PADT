@@ -1,4 +1,6 @@
 const firstRetry = 250;
+// Native ports can reconnect while this worker and its window IDs are live.
+const streamId = crypto.randomUUID();
 let retryDelay = firstRetry;
 let retryTimer;
 let connection;
@@ -16,6 +18,7 @@ async function snapshot() {
     const windows = await chrome.windows.getAll({ populate: true, windowTypes: ["normal", "popup"] });
     return {
         type: "snapshot",
+        stream_id: streamId,
         focused_window_id: windows.find((window) => window.focused)?.id ?? null,
         windows: windows.map((window) => tabContext(window.id, window.tabs?.find((tab) => tab.active)))
     };
@@ -60,7 +63,7 @@ function connect() {
         return;
     }
     const port = chrome.runtime.connectNative("com.padt.browser");
-    const current = { port, ready: false, queue: Promise.resolve() };
+    const current = { port, ready: false, queue: Promise.resolve(), activations: new Map() };
     connection = current;
     port.onMessage.addListener((message) => {
         if (current === connection && !current.ready && message.status === "ready") {
@@ -76,15 +79,31 @@ function connect() {
 }
 
 chrome.tabs.onActivated.addListener(({ windowId, tabId }) => {
+    const current = connection;
+    if (!current?.ready) {
+        return;
+    }
+    const activation = { tabId };
+    current.activations.set(windowId, activation);
     enqueue(async () => {
         const tab = await chrome.tabs.get(tabId).catch(() => null);
-        return { type: "tab", ...tabContext(windowId, tab, tabId) };
+        if (current.activations.get(windowId) === activation) {
+            current.activations.delete(windowId);
+        }
+        // A delayed get() can already see a URL from a queued update. Seed
+        // from the first such update instead of replaying newer -> older -> newer.
+        const observed = activation.firstUpdate ?? (tab?.windowId === windowId ? tab : null);
+        return { type: "tab", ...tabContext(windowId, observed, tabId) };
     });
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (tab.active && (changeInfo.url !== undefined || changeInfo.title !== undefined)) {
-        enqueue(() => ({ type: "tab", ...tabContext(tab.windowId, tab, tabId) }));
+        const activation = connection?.activations.get(tab.windowId);
+        if (activation?.tabId === tabId) {
+            activation.firstUpdate ??= tab;
+        }
+        enqueue(() => ({ type: "tab", update_only: true, ...tabContext(tab.windowId, tab, tabId) }));
     }
 });
 

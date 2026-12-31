@@ -146,6 +146,83 @@ void desktop_only()
     check(last && last->start_time == second->end_time && !last->context.sub_app);
 }
 
+void delayed_browser_context()
+{
+    ActivityTracker tracker;
+    const Timestamp t {};
+    const auto window = desktop("0xa");
+    auto tab = window;
+    tab.browser_tab = BrowserTab { 1, 2, 3 };
+    tab.title = "browser title";
+    tab.url = "https://example.test/";
+    check(!tracker.observe(window, Unavailable, t));
+    check(!tracker.observe(tab, Unavailable, t + 1s));
+    check(!tracker.observe(window, Unavailable, t + 2s, BrowserContextStatus::Pending));
+
+    auto other = desktop("0xb");
+    const auto before = tracker.observe(other, Unavailable, t + 3s, BrowserContextStatus::Pending);
+    check(before && before->start_time == t && before->end_time == t + 3s);
+    check(before->context.title == tab.title && before->context.url == tab.url);
+    auto last = tracker.observe(window, Unavailable, t + 4s, BrowserContextStatus::Pending);
+    check(last && last->context.title == other.title && !last->context.url);
+    check(!tracker.observe(tab, Unavailable, t + 5s));
+
+    // Real loss is different from pending. Recovery must not retroactively
+    // apply the URL to the period when the connection was down.
+    last = tracker.observe(window, Unavailable, t + 6s);
+    check(last && last->start_time == t + 4s && last->context.url == tab.url);
+    last = tracker.observe(tab, Unavailable, t + 7s);
+    check(last && last->start_time == t + 6s && !last->context.url);
+    check(!tracker.finish_window("0xb", t + 8s));
+    last = tracker.finish_window("0xa", t + 9s);
+    check(last && last->start_time == t + 7s && last->context.url == tab.url);
+}
+
+void initial_browser_url(std::optional<std::string> missing_url)
+{
+    ActivityTracker tracker;
+    const Timestamp t {};
+    auto tab = desktop("0xa");
+    tab.browser_tab = BrowserTab { 1, 2, 3 };
+    tab.url = "about:blank";
+    check(!tracker.observe(tab, Unavailable, t));
+
+    tab.browser_tab->tab = 4;
+    tab.url = missing_url;
+    auto before = tracker.observe(tab, Unavailable, t + 8ms);
+    check(before && before->start_time == t && before->end_time == t + 8ms);
+    check(before->context.browser_tab->tab == 3 && before->context.url == "about:blank");
+    check(!tracker.observe(tab, Unavailable, t + 12ms));
+    tab.url = "about:blank";
+    check(!tracker.observe(tab, Unavailable, t + 17ms));
+
+    tab.url = "";
+    tab.title = "updated";
+    check(!tracker.observe(tab, Unavailable, t + 20ms));
+    tab.url.reset();
+    check(!tracker.observe(tab, Unavailable, t + 21ms));
+    tab.url = "https://example.test/";
+    before = tracker.observe(tab, Unavailable, t + 30ms);
+    check(before && before->start_time == t + 8ms && before->end_time == t + 30ms);
+    check(before->context.browser_tab->tab == 4 && before->context.url == "about:blank"
+        && before->context.title == "updated");
+
+    auto unresolved = tab;
+    unresolved.browser_tab->tab = 5;
+    unresolved.url = "";
+    before = tracker.observe(unresolved, Unavailable, t + 40ms);
+    check(before && before->start_time == t + 30ms && before->end_time == t + 40ms
+        && before->context.url == tab.url);
+
+    before = tracker.observe(desktop("0xa"), Unavailable, t + 50ms);
+    check(before && before->start_time == t + 40ms && before->end_time == t + 50ms
+        && before->context.browser_tab->tab == 5 && !before->context.url);
+    unresolved.url = tab.url;
+    before = tracker.observe(unresolved, Unavailable, t + 60ms);
+    check(before && before->start_time == t + 50ms && before->end_time == t + 60ms
+        && !before->context.browser_tab && !before->context.url);
+}
+
 }
 
 int main()
@@ -154,4 +231,7 @@ int main()
     association_changes();
     browser_boundaries_during_pending_tmux();
     desktop_only();
+    delayed_browser_context();
+    initial_browser_url("");
+    initial_browser_url(std::nullopt);
 }

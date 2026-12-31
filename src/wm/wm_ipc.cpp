@@ -95,6 +95,7 @@ WMReadResult WMIPC::read_available(bool refresh_desktop)
     }
 
     HyprlandEventBatch hyprland;
+    std::vector<std::string> closed_windows;
     std::string_view remaining(pending_);
     while (!remaining.empty()) {
         const auto newline = remaining.find('\n');
@@ -103,14 +104,21 @@ WMReadResult WMIPC::read_available(bool refresh_desktop)
         }
         const auto line = remaining.substr(0, newline);
         if (niri_) {
-            if (auto next = niri_->apply(line); next && next != desktop_state_) {
+            auto next = niri_->apply(line, &closed_windows);
+            for (auto& id : closed_windows) {
+                result.updates.emplace_back(DesktopWindowClosed { std::move(id) });
+            }
+            closed_windows.clear();
+            if (next && next != desktop_state_) {
                 // Workspace and window updates aren't atomic. Collapse only
                 // adjacent unfocused snapshots, never distinct focus changes.
-                if (!result.desktops.empty() && !desktop_state_->window_id && !next->window_id) {
-                    result.desktops.pop_back();
+                if (!result.updates.empty()
+                    && std::holds_alternative<std::optional<DesktopState>>(result.updates.back())
+                    && desktop_state_ && !desktop_state_->window_id && !next->window_id) {
+                    result.updates.pop_back();
                 }
                 desktop_state_ = std::move(next);
-                result.desktops.push_back(desktop_state_);
+                result.updates.emplace_back(desktop_state_);
             }
         } else {
             hyprland.apply(line, desktop_state_);
@@ -119,10 +127,13 @@ WMReadResult WMIPC::read_available(bool refresh_desktop)
     }
     pending_.erase(0, pending_.size() - remaining.size());
 
+    for (auto& id : hyprland.closed_windows) {
+        result.updates.emplace_back(DesktopWindowClosed { std::move(id) });
+    }
     if (kind_ == WMKind::hyprland && !result.disconnected
         && (refresh_desktop || hyprland.desktop_invalidated || hyprland.title_invalidated)) {
         desktop_state_ = query_hyprland_desktop_state();
-        result.desktops.push_back(desktop_state_);
+        result.updates.emplace_back(desktop_state_);
     }
 
     return result;

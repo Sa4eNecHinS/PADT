@@ -8,7 +8,8 @@
 
 using Timestamp = std::chrono::system_clock::time_point;
 
-// WebExtension IDs are scoped to one native messaging connection.
+// WebExtension IDs are scoped to a native connection or a known continuation
+// of that browser stream, never to the browser process as a whole.
 struct BrowserTab {
     std::uint64_t connection;
     std::uint64_t window;
@@ -16,6 +17,10 @@ struct BrowserTab {
 
     bool operator==(const BrowserTab&) const = default;
 };
+
+// A live paired window can temporarily lack an active-tab observation. This
+// is different from observing that browser context is no longer available.
+enum class BrowserContextStatus { Observed, Pending };
 
 struct ActivityContext {
     std::string window_id;
@@ -38,6 +43,7 @@ struct Activity {
 
 enum class UpdateKind {
     workspace_invalidated,
+    window_closed,
     active_window_changed,
     active_window_id_changed,
     window_title_changed,

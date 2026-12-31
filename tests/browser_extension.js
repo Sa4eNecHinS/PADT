@@ -1,6 +1,7 @@
 // Run the actual extension worker with a mocked Chrome API and timers.
 'use strict';
 const assert = require('node:assert/strict');
+const { webcrypto } = require('node:crypto');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
@@ -59,7 +60,7 @@ const retry = (delay) => {
 
 async function run() {
     vm.runInNewContext(fs.readFileSync(process.argv[2], 'utf8'), {
-        chrome, setTimeout: (callback, delay) => timers.push({ callback, delay })
+        chrome, crypto: webcrypto, setTimeout: (callback, delay) => timers.push({ callback, delay })
     });
     // Browser starts first, then PADT becomes available. The first snapshot
     // must not depend on a tab or focus event.
@@ -73,7 +74,9 @@ async function run() {
     assert.equal(snapshots, 0);
     ready(port);
     await tick();
-    assert.deepEqual(port.messages, [{ type: 'snapshot', focused_window_id: 1, windows: [
+    const streamId = port.messages[0].stream_id;
+    assert.match(streamId, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(port.messages, [{ type: 'snapshot', stream_id: streamId, focused_window_id: 1, windows: [
         { window_id: 1, tab_id: alpha.id, url: alpha.url, title: alpha.title },
         { window_id: 2, tab_id: beta.id, url: beta.url, title: beta.title }
     ] }]);
@@ -91,29 +94,43 @@ async function run() {
     chrome.windows.onFocusChanged.emit(-1);
     chrome.windows.onFocusChanged.emit(2);
     await tick();
-    assert.deepEqual(port.messages.slice(1).map((m) => [m.type, m.window_id, m.tab_id, m.url, m.title]), [
-        ['tab', 1, 23, alpha.url, 'Alpha'], ['tab', 1, 24, alpha.url, 'Alpha'],
-        ['tab', 1, 24, beta.url, 'Alpha'], ['tab', 1, 24, beta.url, 'Renamed'],
-        ['focus', null, undefined, undefined, undefined], ['focus', 2, undefined, undefined, undefined]
+    assert.deepEqual(port.messages.slice(1).map((m) => [m.type, m.window_id, m.tab_id, m.url, m.title, m.update_only]), [
+        ['tab', 1, 23, alpha.url, 'Alpha', undefined], ['tab', 1, 24, alpha.url, 'Alpha', undefined],
+        ['tab', 1, 24, beta.url, 'Alpha', true], ['tab', 1, 24, beta.url, 'Renamed', true],
+        ['focus', null, undefined, undefined, undefined, undefined], ['focus', 2, undefined, undefined, undefined, undefined]
     ]);
     assert.equal(snapshots, 1);
     assert.equal(timers.length, 0);
 
-    // Disconnect with an outstanding query, then reconnect without any tab event.
+    // get() finishes late and already sees the last queued URL update. The
+    // activation must not put that URL before the earlier update in the stream.
     activate(25);
+    const first = { ...alpha, id: 25, url: 'https://example.test/first' };
+    const last = { ...first, url: 'https://example.test/last' };
+    chrome.tabs.onUpdated.emit(25, { url: first.url }, first);
+    chrome.tabs.onUpdated.emit(25, { url: last.url }, last);
+    gets.get(25)(last);
+    await tick();
+    assert.deepEqual(port.messages.slice(7).map((m) => [m.url, !!m.update_only]), [
+        [first.url, false], [first.url, true], [last.url, true]
+    ]);
+
+    // Disconnect with an outstanding query, then reconnect without any tab event.
+    activate(26);
     port.onDisconnect.emit();
     const reconnected = retry(250);
     windows = [{ id: 2, focused: true, tabs: [beta] }];
     ready(reconnected);
-    gets.get(25)({ ...alpha, id: 25 });
+    gets.get(26)({ ...alpha, id: 26 });
     await tick();
-    assert.equal(port.messages.length, 7);
+    assert.equal(port.messages.length, 10);
     assert.equal(reconnected.messages.length, 1);
+    assert.equal(reconnected.messages[0].stream_id, streamId);
     assert.equal(reconnected.messages[0].focused_window_id, 2);
     windows = [];
     chrome.windows.onRemoved.emit(2);
     await tick();
-    assert.deepEqual(reconnected.messages.at(-1), { type: 'snapshot', focused_window_id: null, windows: [] });
+    assert.deepEqual(reconnected.messages.at(-1), { type: 'snapshot', stream_id: streamId, focused_window_id: null, windows: [] });
     assert.equal(timers.length, 0);
 }
 

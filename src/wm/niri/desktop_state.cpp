@@ -4,6 +4,7 @@
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
+#include <utility>
 
 
 namespace {
@@ -81,7 +82,7 @@ DesktopState NiriEventStream::desktop() const
     return state;
 }
 
-std::optional<DesktopState> NiriEventStream::apply(std::string_view line)
+std::optional<DesktopState> NiriEventStream::apply(std::string_view line, std::vector<std::string>* closed_windows)
 {
     const auto event = json::parse(line, nullptr, false);
     if (!subscribed_) {
@@ -114,18 +115,27 @@ std::optional<DesktopState> NiriEventStream::apply(std::string_view line)
     };
     try {
         if (name == "WindowsChanged") {
-            windows_.clear();
-            focused_window_.reset();
+            std::map<Id, Window> windows;
+            std::optional<Id> focused_window;
             for (const auto& value : data.at("windows").get_ref<const json::array_t&>()) {
                 const auto key = id(value.at("id"));
                 const bool focused = value.at("is_focused").get<bool>();
-                if (!windows_.emplace(key, read_window(value)).second || (focused && focused_window_)) {
+                if (!windows.emplace(key, read_window(value)).second || (focused && focused_window)) {
                     throw std::invalid_argument("ambiguous window snapshot");
                 }
                 if (focused) {
-                    focused_window_ = key;
+                    focused_window = key;
                 }
             }
+            if (closed_windows) {
+                for (const auto& [key, window] : windows_) {
+                    if (!windows.contains(key)) {
+                        closed_windows->push_back(std::to_string(key));
+                    }
+                }
+            }
+            windows_ = std::move(windows);
+            focused_window_ = focused_window;
             have_windows_ = true;
         } else if (name == "WindowOpenedOrChanged") {
             const auto& value = data.at("window");
@@ -140,6 +150,9 @@ std::optional<DesktopState> NiriEventStream::apply(std::string_view line)
             }
         } else if (name == "WindowClosed") {
             const auto key = id(data.at("id"));
+            if (closed_windows) {
+                closed_windows->push_back(std::to_string(key));
+            }
             windows_.erase(key);
             if (focused_window_ == key) {
                 focused_window_.reset();

@@ -13,8 +13,8 @@
 #include <csignal>
 #include <cstdlib>
 #include <exception>
-#include <iomanip>
 #include <initializer_list>
+#include <iomanip>
 #include <iostream>
 #include <optional>
 #include <poll.h>
@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -171,9 +172,11 @@ void observe_activity(ActivityTracker& tracker, IdleTracker& idle, IntervalStore
     context.pid = desktop->pid;
     context.app = desktop->app.value_or("");
     context.title = desktop->title;
-    if (auto tab = browser.context(*desktop)) {
+    auto browser_observation = browser.observe(*desktop);
+    if (auto& tab = browser_observation.context) {
         context.browser_tab = tab->tab;
         context.url = std::move(tab->url);
+        context.title = std::move(tab->title);
     }
 
     auto resolution = ContextResolution::Unavailable;
@@ -186,7 +189,7 @@ void observe_activity(ActivityTracker& tracker, IdleTracker& idle, IntervalStore
         context.tmux_session = client->session;
         context.tmux_pane = client->pane_id;
     }
-    complete_activity(store, tracker.observe(std::move(context), resolution, at.wall));
+    complete_activity(store, tracker.observe(std::move(context), resolution, at.wall, browser_observation.status));
 }
 
 }
@@ -272,18 +275,29 @@ try {
         if (refresh_desktop || (pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
             const auto result = wm.read_available(refresh_desktop);
             const bool disconnected = result.disconnected || (pfd.revents & (POLLHUP | POLLERR));
-            for (std::size_t i = 0; i < result.desktops.size(); ++i) {
-                const auto& desktop = result.desktops[i];
+            std::optional<Activity> closed_activity;
+            for (std::size_t i = 0; i < result.updates.size(); ++i) {
+                const auto& update = result.updates[i];
+                if (const auto* closed = std::get_if<DesktopWindowClosed>(&update)) {
+                    browser.window_closed(closed->id);
+                    if (auto activity = tracker.finish_window(closed->id, observed_at.wall)) {
+                        closed_activity = std::move(activity);
+                    }
+                    continue;
+                }
+                const auto& desktop = std::get<std::optional<DesktopState>>(update);
                 print_workspace(desktop);
+                complete_activity(store, std::exchange(closed_activity, std::nullopt));
                 if (tmux.set_desktop(desktop)) {
                     print_tmux_context(tmux.context());
                 }
                 // Preserve intermediate focus changes before resolving tmux
                 // for the last window in this wakeup.
-                if (disconnected || i + 1 < result.desktops.size()) {
+                if (disconnected || i + 1 < result.updates.size()) {
                     observe_activity(tracker, idle, store, desktop, tmux, browser, observed_at);
                 }
             }
+            complete_activity(store, closed_activity);
 
             if (disconnected) {
                 std::cerr << "Compositor connection lost\n";
