@@ -20,7 +20,7 @@ constexpr std::size_t max_windows = 256;
 
 pid_t browser_pid(int fd)
 {
-    ucred peer {};
+    ucred peer { };
     socklen_t size = sizeof(peer);
     if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0
         || peer.uid != ::getuid() || peer.pid <= 0) {
@@ -59,22 +59,26 @@ std::optional<std::string> text(const json& value)
     return value.is_null() ? std::nullopt : std::optional { value.get<std::string>() };
 }
 
-bool matches_title(std::string_view desktop, std::string_view tab)
+bool matches_title(std::string_view desktop,
+    std::string_view tab)
 {
-    if (tab.empty() || !desktop.starts_with(tab)) {
+    if (tab.empty())
         return false;
-    }
-    const auto suffix = desktop.substr(tab.size());
-    return suffix.empty() || suffix == " - Google Chrome" || suffix == " - Google Chrome for Testing"
-        || suffix == " - Chromium"
-        || suffix == " - Brave" || suffix == " - Brave Browser" || suffix == " - Microsoft Edge"
-        || suffix == " - Vivaldi" || suffix == " - Opera";
+
+    if (desktop == tab)
+        return true;
+
+    const auto pos = desktop.rfind(" - ");
+
+    return pos != std::string_view::npos
+        && pos + 3 < desktop.size()
+        && desktop.substr(0, pos) == tab;
 }
 }
 
 BrowserContextReader::BrowserContextReader()
 {
-    sockaddr_un addr {};
+    sockaddr_un addr { };
     if (!browser_ipc::socket_address(addr)) {
         std::cerr << "[browser] disabled: invalid or missing XDG_RUNTIME_DIR\n";
         return;
@@ -135,7 +139,7 @@ void BrowserContextReader::accept_available()
             return;
         }
         if (const auto pid = browser_pid(fd); pid > 0 && clients_.size() < max_clients) {
-            clients_.emplace(fd, Client { ++next_client_, pid, {}, false, {}, {} });
+            clients_.emplace(fd, Client { ++next_client_, pid, { }, false, { }, { } });
         } else {
             ::close(fd);
         }
@@ -146,7 +150,7 @@ bool BrowserContextReader::apply(Client& client, std::string_view message)
 {
     const auto value = json::parse(message, nullptr, false);
     const auto read_window = [](const json& entry) {
-        return Window { optional_id(entry.at("tab_id")), text(entry.at("url")), text(entry.at("title")), {} };
+        return Window { optional_id(entry.at("tab_id")), text(entry.at("url")), text(entry.at("title")), { } };
     };
     try {
         const auto& type = value.at("type");

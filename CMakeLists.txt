@@ -94,3 +94,14 @@ if(BUILD_TESTING)
             SKIP_RETURN_CODE 77 TIMEOUT 30 RESOURCE_LOCK padt_tmux_socket)
     endif()
 endif()
+
+
+include(GNUInstallDirs)
+
+install(TARGETS padt
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+
+install(FILES contrib/systemd/padt.service
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/systemd/user
+)

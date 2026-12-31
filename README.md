@@ -12,20 +12,71 @@
 - **Определение контекста:** отслеживание процессов, рабочих директорий и посещаемых сайтов.
 - **Хранение истории:** сохранение активности для последующего просмотра и анализа.
 
-## Сборка
+## Сборка и установка
 
-Нужны CMake 3.20+, компилятор C++20 с поддержкой вывода `std::chrono`,
-`pkg-config`, nlohmann_json, SQLite 3.24+ и libuuid (util-linux), включая
-заголовочные файлы. Для интеграционных тестов нужен Python 3 с `sqlite3`.
-При наличии Node.js также запускается тест фонового скрипта расширения.
+Для сборки необходимы:
 
-    cmake -S . -B build
-    cmake --build build
-    ctest --test-dir build --output-on-failure
+- CMake 3.20+
+- Компилятор с поддержкой C++20
+- pkg-config
+- nlohmann_json
+- SQLite 3.24+
+- libuuid (util-linux)
 
-Интеграционные тесты запускают настоящий PADT с временными каталогами и
-тестовыми сокетами Hyprland и Niri. Если сокет tmux уже занят, эти тесты пропускаются.
+Для интеграционных тестов необходим Python 3 с модулем `sqlite3`.
+При наличии Node.js также запускаются тесты браузерного расширения.
 
+### Сборка и тестирование
+
+```bash
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+
+### Установка
+
+```bash
+cmake --install build --prefix "$HOME/.local"
+```
+
+CMake устанавливает исполняемый файл и пользовательский systemd-сервис:
+
+- `~/.local/bin/padt`
+- `~/.local/share/systemd/user/padt.service`
+
+### Запуск и автозагрузка
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now padt.service
+```
+
+PADT запускается вместе с графической сессией и автоматически
+перезапускается при аварийном завершении.
+
+Для просмотра состояния и журнала сервиса:
+
+```bash
+systemctl --user status padt
+journalctl --user -u padt -f
+```
+
+### Обновление
+
+После изменения исходного кода необходимо пересобрать и переустановить
+PADT:
+
+```bash
+cmake --build build
+systemctl --user stop padt
+cmake --install build --prefix "$HOME/.local"
+systemctl --user start padt
+```
+
+Если конфигурация `padt.service` изменилась, перед запуском необходимо
+дополнительно выполнить `systemctl --user daemon-reload`.
 ## Подключение к композитору
 
 Запустите `build/padt` в окружении текущего сеанса Wayland. PADT выбирает

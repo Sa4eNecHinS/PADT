@@ -1,0 +1,15 @@
+[Unit]
+Description=Personal Daily Activity Tracker
+After=graphical-session.target
+Requisite=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/padt
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=graphical-session.target
